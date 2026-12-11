@@ -1,0 +1,55 @@
+name: Catalog provider checks
+
+on:
+  pull_request:
+    paths:
+      - 'examples/catalog.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/catalog.yml'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Run live YouTube AAC range check (network-dependent, may be blocked on CI)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  catalog-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: catalog-linux
+      - name: Unit-test catalog probe without network
+        run: cargo test --locked --features catalog --example catalog
+
+  live-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.live
+    needs: catalog-unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: catalog-linux
+      - name: Install opt-in PO-token helper (not part of veloce.exe)
+        run: cargo install --locked --version 0.1.2 rustypipe-botguard
+      - name: Verify resolved AAC beyond first MiB
+        env:
+          VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
+        run: cargo run --locked --features catalog --example catalog -- 'Beethoven Moonlight Sonata'
