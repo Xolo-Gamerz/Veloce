@@ -226,6 +226,70 @@ mod tests {
         );
     }
 
+    // Uses a local HTTP server: entirely deterministic and never contacts YouTube.
+    // A 403 after an initial 206 must not be mistaken for successful playback.
+    #[test]
+    fn detects_mid_file_http_403() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stream.m4a", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (attempt, expected_range) in [
+                "range: bytes=0-65535",
+                "range: bytes=2000000-2065535",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut one = [0];
+                    connection.read_exact(&mut one).unwrap();
+                    request.push(one[0]);
+                    assert!(request.len() <= 16_384, "oversized request");
+                }
+                assert!(
+                    String::from_utf8(request)
+                        .unwrap()
+                        .to_ascii_lowercase()
+                        .contains(expected_range),
+                    "range request differs"
+                );
+                if attempt == 0 {
+                    let mut first_block = vec![0u8; BLOCK as usize];
+                    first_block[4..8].copy_from_slice(b"ftyp");
+                    write!(
+                        connection,
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-65535/4000000\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    connection.write_all(&first_block).unwrap();
+                } else {
+                    write!(
+                        connection,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let result = runtime.block_on(check_media(&client, &url));
+        assert!(result.unwrap_err().contains("HTTP 403 Forbidden"));
+        server.join().unwrap();
+    }
+
     #[test]
     fn rejects_malformed_or_unknown_ranges() {
         for value in ["bytes */4000000", "bytes 0-3/*", "bytes a-b/9", "0-3/9"] {
