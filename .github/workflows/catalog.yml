@@ -36,10 +36,15 @@ jobs:
         run: cargo test --locked --features catalog --example catalog
 
   live-smoke:
-    # Provider health is observed on catalog PRs, not used as an unreliable
-    # release gate: YouTube can block cloud runner IPs independently of Veloce.
+    # Run both paths in parallel. One stable video does not prove YouTube Music
+    # search selection works; both outcomes are individually reported.
+    name: live-smoke (${{ matrix.mode }})
     if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.live) }}
     needs: catalog-unit
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixed-video, music-search]
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -62,20 +67,24 @@ jobs:
         continue-on-error: true
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
-          # Stable, well-known non-live video: avoid a changing search result
-          # while debugging extractor/client policy.
-          VELOCE_YOUTUBE_VIDEO_ID: dQw4w9WgXcQ
-        run: cargo run --locked --features catalog --example catalog -- 'YouTube diagnostic'
+          CASE: ${{ matrix.mode }}
+        run: |
+          if [ "$CASE" = fixed-video ]; then
+            VELOCE_YOUTUBE_VIDEO_ID=dQw4w9WgXcQ cargo run --locked --features catalog --example catalog -- 'YouTube diagnostic'
+          else
+            cargo run --locked --features catalog --example catalog -- 'Beethoven Moonlight Sonata'
+          fi
       - name: Publish explicit non-gating provider verdict
         if: always()
         env:
           OUTCOME: ${{ steps.probe.outcome }}
+          CASE: ${{ matrix.mode }}
         run: |
           if [ "$OUTCOME" = success ]; then
-            echo "### Live YouTube AAC: PASS" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Live YouTube AAC ($CASE): PASS" >> "$GITHUB_STEP_SUMMARY"
             echo "Verified two HTTP 206 ranges and native PCM decoding." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::Live YouTube audio was NOT verified (outcome: $OUTCOME). See issue #2."
-            echo "### Live YouTube AAC: UNVERIFIED ($OUTCOME)" >> "$GITHUB_STEP_SUMMARY"
+            echo "### Live YouTube AAC ($CASE): UNVERIFIED ($OUTCOME)" >> "$GITHUB_STEP_SUMMARY"
             echo "A blocked cloud IP, missing PO token or provider change is not a passing playback test. See issue #2." >> "$GITHUB_STEP_SUMMARY"
           fi
