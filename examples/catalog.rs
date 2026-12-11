@@ -1,5 +1,8 @@
 //! Optional live YouTube Music feasibility probe; never prints signed media URLs.
 //! The distributed player does not compile this example or its PO-token helper.
+#[path = "../src/range.rs"]
+mod range;
+
 use rustypipe::{
     client::{ClientType, RustyPipe},
     model::AudioCodec,
@@ -74,13 +77,17 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
             continue;
         };
         match check_media(&http, &aac.url).await {
-            Ok(total) => {
-                println!(
-                    "Verified AAC at {} bits/s; first and mid-file HTTP 206 ranges ({} bytes total)",
-                    aac.bitrate, total
-                );
-                return Ok(());
-            }
+            Ok(total) => match verify_decoded_audio(&aac.url) {
+                Ok((sample_rate, channels, samples)) => {
+                    println!(
+                        "Verified AAC {} bits/s: first and mid-file HTTP 206 ranges, \
+                         {} bytes total, {} Hz, {} channels, {} decoded PCM samples",
+                        aac.bitrate, total, sample_rate, channels, samples
+                    );
+                    return Ok(());
+                }
+                Err(error) => attempts.push(format!("{profile:?}: {error}")),
+            },
             Err(error) => attempts.push(format!("{profile:?}: {error}")),
         }
     }
@@ -94,6 +101,42 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     )
     .into())
+}
+
+/// Verify that the exact same byte-range transport used by the player can
+/// decode a meaningful amount of finite PCM, not only an MP4 header.
+fn verify_decoded_audio(url: &str) -> Result<(u32, u16, u64), String> {
+    use rodio::{Decoder, Source};
+
+    let reader = range::RangeReader::open(url)
+        .map_err(|err| format!("native HTTPS range reader failed ({:?})", err.kind()))?;
+    let failure = reader.failure.clone();
+    let decoder = Decoder::try_from(std::io::BufReader::new(reader))
+        .map_err(|_| "media decoder could not open resolved AAC/M4A".to_string())?;
+    let channels = decoder.channels();
+    let rate = decoder.sample_rate();
+    if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
+        return Err("unsupported decoded audio channel count or sample rate".into());
+    }
+    let mut count = 0u64;
+    let mut peak = 0.0f32;
+    for sample in decoder.take(16_384) {
+        if !sample.is_finite() {
+            return Err("non-finite decoded PCM sample".into());
+        }
+        peak = peak.max(sample.abs());
+        count += 1;
+    }
+    if let Some(kind) = failure.get() {
+        return Err(format!("HTTPS byte-range read failed during decode ({kind:?})"));
+    }
+    if count < 4_096 {
+        return Err(format!("decoded too few PCM samples: {count}"));
+    }
+    if peak <= 1e-7 {
+        return Err("decoded PCM was silent".into());
+    }
+    Ok((rate, channels, count))
 }
 
 async fn check_media(client: &reqwest::Client, url: &str) -> Result<u64, String> {
@@ -144,10 +187,18 @@ async fn read_range(
         return Err("unexpected Content-Range".into());
     }
     let expected = (actual_end - actual_start + 1) as usize;
-    let bytes = response
-        .bytes()
+    let mut response = response;
+    let mut bytes = Vec::with_capacity(expected);
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| "failed to read media range")?;
+        .map_err(|_| "failed to read media range")?
+    {
+        if chunk.len() > expected.saturating_sub(bytes.len()) {
+            return Err("media range body exceeds requested limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     if bytes.len() != expected || bytes.len() > BLOCK as usize {
         return Err("invalid media range length".into());
     }
