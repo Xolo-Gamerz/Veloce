@@ -5,6 +5,7 @@ mod range;
 
 use rustypipe::{
     client::{ClientType, RustyPipe},
+    error::{Error as ProviderError, ExtractionError},
     model::AudioCodec,
 };
 use std::{path::PathBuf, time::Duration};
@@ -33,38 +34,71 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         "PO token helper: {}",
         botguard.as_deref().unwrap_or("unavailable")
     );
-    let results = client
-        .query()
-        .music_search_tracks(query)
-        .await
-        .map_err(|_| "catalog search failed")?;
-    let song = results
-        .items
-        .items
-        .iter()
-        .find(|track| track.track_type.is_track())
-        .ok_or("no official song")?;
-    println!("Official song found: {}", song.name);
+    // Allow a stable video ID to bypass YTM search and distinguish a broken
+    // extractor from a song-specific availability or classification failure.
+    let requested_video_id = std::env::var("VELOCE_YOUTUBE_VIDEO_ID").ok();
+    let video_id = if let Some(value) = requested_video_id {
+        if !is_video_id(&value) {
+            return Err("VELOCE_YOUTUBE_VIDEO_ID must be 11 URL-safe characters".into());
+        }
+        println!("Using explicit diagnostic video ID (YouTube Music search skipped)");
+        value
+    } else {
+        let results = client
+            .query()
+            .music_search_tracks(query)
+            .await
+            .map_err(|err| format!("catalog search failed: {}", provider_error_kind(&err)))?;
+        let song = results
+            .items
+            .items
+            .iter()
+            .find(|track| track.track_type.is_track())
+            .ok_or("no official song")?;
+        println!("Official song found: {}", song.name);
+        song.id.clone()
+    };
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
-    // A resolved URL is NOT proof of a playable stream. Try distinct upstream
-    // client profiles and require a *mid-file* range as well as the MP4 header.
-    // A missing PO token can allow the first ~1 MiB but reject the rest.
+    // Start with RustyPipe's built-in fallback/visitor-data policy (this was
+    // the only successful resolver in the original probe). If that fails, try
+    // individual clients and report typed, non-secret failure reasons.
+    // A resolved URL is NOT proof of playable audio: verify first and mid-file
+    // ranges and actual PCM decode.
     let mut attempts = Vec::new();
+    match client.query().player(&video_id).await {
+        Ok(player) => {
+            if let Some(aac) = player
+                .audio_streams
+                .iter()
+                .find(|stream| stream.codec == AudioCodec::Mp4a)
+            {
+                match verify_stream(&http, &aac.url, aac.bitrate).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => attempts.push(format!("auto: {error}")),
+                }
+            } else {
+                attempts.push("auto: no AAC representation".to_owned());
+            }
+        }
+        Err(error) => attempts.push(format!("auto: {}", provider_error_kind(&error))),
+    }
+
     for profile in [
+        ClientType::Ios,
+        ClientType::DesktopMusic,
         ClientType::Desktop,
         ClientType::Tv,
-        ClientType::Ios,
         ClientType::Android,
     ] {
-        let player = match client.query().player_from_client(&song.id, profile).await {
+        let player = match client.query().player_from_client(&video_id, profile).await {
             Ok(player) => player,
-            Err(_) => {
-                attempts.push(format!("{profile:?}: player resolution failed"));
+            Err(error) => {
+                attempts.push(format!("{profile:?}: {}", provider_error_kind(&error)));
                 continue;
             }
         };
@@ -76,18 +110,8 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
             attempts.push(format!("{profile:?}: no AAC representation"));
             continue;
         };
-        match check_media(&http, &aac.url).await {
-            Ok(total) => match verify_decoded_audio(&aac.url) {
-                Ok((sample_rate, channels, samples)) => {
-                    println!(
-                        "Verified AAC {} bits/s: first and mid-file HTTP 206 ranges, \
-                         {} bytes total, {} Hz, {} channels, {} decoded PCM samples",
-                        aac.bitrate, total, sample_rate, channels, samples
-                    );
-                    return Ok(());
-                }
-                Err(error) => attempts.push(format!("{profile:?}: {error}")),
-            },
+        match verify_stream(&http, &aac.url, aac.bitrate).await {
+            Ok(()) => return Ok(()),
             Err(error) => attempts.push(format!("{profile:?}: {error}")),
         }
     }
@@ -101,6 +125,52 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
     )
     .into())
+}
+
+/// Never print raw upstream request errors: these can contain signed stream
+/// URLs, account identifiers or proof-of-origin tokens.
+fn provider_error_kind(error: &ProviderError) -> String {
+    match error {
+        ProviderError::HttpStatus(code, _) => format!("upstream HTTP {code}"),
+        ProviderError::Http(_) => "upstream network failure".to_string(),
+        ProviderError::Auth(_) => "provider authentication required".to_string(),
+        ProviderError::Extraction(ExtractionError::Unavailable { reason, .. }) => {
+            format!("provider unavailable ({reason})")
+        }
+        ProviderError::Extraction(ExtractionError::Deobfuscation(_)) => {
+            "outdated YouTube JavaScript signature deciphering".to_string()
+        }
+        ProviderError::Extraction(ExtractionError::Botguard(_)) => {
+            "PO-token/Botguard generation failed".to_string()
+        }
+        ProviderError::Extraction(ExtractionError::InvalidData(_)) => {
+            "upstream response schema changed".to_string()
+        }
+        ProviderError::Extraction(_) => "provider extraction failed".to_string(),
+        ProviderError::Other(_) => "other provider error".to_string(),
+    }
+}
+
+fn is_video_id(value: &str) -> bool {
+    value.len() == 11
+        && value
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
+}
+
+async fn verify_stream(
+    http: &reqwest::Client,
+    url: &str,
+    bitrate: u64,
+) -> Result<(), String> {
+    let total = check_media(http, url).await?;
+    let (sample_rate, channels, samples) = verify_decoded_audio(url)?;
+    println!(
+        "Verified AAC at {bitrate} bits/s: first and mid-file HTTP 206 ranges, \
+         {total} bytes total, {sample_rate} Hz, {channels} channels, \
+         {samples} decoded PCM samples"
+    );
+    Ok(())
 }
 
 /// Verify that the exact same byte-range transport used by the player can
@@ -219,6 +289,14 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_video_ids_without_accepting_urls() {
+        assert!(is_video_id("dQw4w9WgXcQ"));
+        assert!(!is_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!is_video_id("../../secrets"));
+        assert!(!is_video_id(""));
+    }
 
     #[test]
     fn accepts_valid_partial_content() {
