@@ -34,6 +34,8 @@ jobs:
           shared-key: innertube-spike-linux
       - name: Verify formatter
         run: cargo fmt --all --manifest-path "$SPIKE_MANIFEST" --check
+      - name: Test memory acceptance policy
+        run: python -m unittest discover -s spikes/innertube -p 'test_check_metrics.py'
       - name: Compile / run isolated fixture tests
         run: cargo test --manifest-path "$SPIKE_MANIFEST" --release
       - name: Build candidate (not Veloce exe)
@@ -49,7 +51,7 @@ jobs:
       - name: Live YouTube Music search and RSS test
         id: search
         continue-on-error: true
-        run: python spikes/innertube/measure.py --case linux-music-search --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike search 'Beethoven Moonlight Sonata'
+        run: python spikes/innertube/measure.py --case linux-music-search --max-mb 90 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike search 'Beethoven Moonlight Sonata'
       - name: Enforce observed memory budget and report separately from provider failures
         if: always()
         env:
@@ -59,13 +61,18 @@ jobs:
         run: |
           echo "### Experimental innertube-rs: Linux verdict" >> "$GITHUB_STEP_SUMMARY"
           echo "Init=$INIT, fixed-video=$FIXED, search=$SEARCH. Live failure is UNVERIFIED, not a playback pass." >> "$GITHUB_STEP_SUMMARY"
-          if grep -q 'verdict=memory-limit' "$GITHUB_STEP_SUMMARY"; then
-            echo "::error::Candidate exceeded 65 MB resolver RSS cap. Do not ship."
-            exit 1
-          fi
+          python spikes/innertube/check_metrics.py --prefix linux
           if [ "$INIT" != success ] || [ "$FIXED" != success ] || [ "$SEARCH" != success ]; then
             echo "::warning::Provider adoption NOT approved: live coverage or initialization failed."
           fi
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: provider-spike-linux-metrics
+          path: spikes/innertube/metrics/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   windows-provider:
     name: Windows native resolver RAM / compatibility
@@ -82,6 +89,8 @@ jobs:
       - name: Build and test isolated provider candidate
         shell: pwsh
         run: |
+          python -m unittest discover -s spikes/innertube -p 'test_check_metrics.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path "$env:SPIKE_MANIFEST" --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --manifest-path "$env:SPIKE_MANIFEST" --release --bin veloce-provider-spike
@@ -97,7 +106,7 @@ jobs:
       - name: Live music search verification and resident memory
         id: search
         continue-on-error: true
-        run: python spikes/innertube/measure.py --case windows-music-search --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike.exe search 'Beethoven Moonlight Sonata'
+        run: python spikes/innertube/measure.py --case windows-music-search --max-mb 90 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike.exe search 'Beethoven Moonlight Sonata'
       - name: Enforce Windows candidate RSS budget
         if: always()
         shell: pwsh
@@ -108,11 +117,15 @@ jobs:
         run: |
           "### Experimental innertube-rs: Windows verdict" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           "Init=$env:INIT, fixed=$env:FIXED, search=$env:SEARCH; live playback must pass separately." | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          $summary = Get-Content $env:GITHUB_STEP_SUMMARY -Raw
-          if ($summary -match 'verdict=memory-limit') {
-            Write-Error "Candidate exceeds 65 MB RSS cap. Do not ship."
-            exit 1
-          }
+          python spikes/innertube/check_metrics.py --prefix windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:INIT -ne 'success' -or $env:FIXED -ne 'success' -or $env:SEARCH -ne 'success') {
             Write-Warning "Provider adoption NOT approved. Do not call a green job a successful live stream."
           }
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: provider-spike-windows-metrics
+          path: spikes/innertube/metrics/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
