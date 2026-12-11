@@ -2,6 +2,10 @@
 //! The distributed player does not compile this example or its PO-token helper.
 #[path = "../src/range.rs"]
 mod range;
+#[path = "../src/catalog_cache.rs"]
+mod catalog_cache;
+
+use catalog_cache::{TicketCache, now_secs};
 
 use rustypipe::{
     client::{ClientType, RustyPipe},
@@ -78,8 +82,9 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     let mut failures = Vec::new();
+    let mut tickets = TicketCache::default();
     for (index, video_id) in video_ids.iter().enumerate() {
-        match verify_video(&client, video_id, &http).await {
+        match verify_video(&client, video_id, &http, &mut tickets).await {
             Ok(()) => return Ok(()),
             Err(errors) => failures.push(format!("candidate {}: {}", index + 1, errors.join("; "))),
         }
@@ -100,10 +105,23 @@ async fn verify_video(
     client: &RustyPipe,
     video_id: &str,
     http: &reqwest::Client,
+    tickets: &mut TicketCache,
 ) -> Result<(), Vec<String>> {
-    // Use RustyPipe's built-in fallback first, then individual client types.
-    // Keep every failure non-secret; a candidate failure is not a global failure.
+    // A single cached ticket avoids repeating deciphering and token generation
+    // when the same track is selected again in this process.
     let mut attempts = Vec::new();
+    if let Some(ticket) = tickets.get(video_id, now_secs()) {
+        match verify_stream(http, &ticket.url, &ticket.bitrate).await {
+            Ok(()) => return Ok(()),
+            Err(_) => {
+                tickets.remove(video_id);
+                attempts.push("cached media ticket rejected; refreshing".to_owned());
+            }
+        }
+    }
+    // RustyPipe remains the only extractor. No second JS engine or token
+    // generator is introduced; a failed ticket is re-resolved once per client.
+
     match client.query().player(video_id).await {
         Ok(player) => {
             if let Some(aac) = player
@@ -111,7 +129,7 @@ async fn verify_video(
                 .iter()
                 .find(|stream| stream.codec == AudioCodec::Mp4a)
             {
-                match verify_stream(&http, &aac.url, aac.bitrate).await {
+                match verify_and_cache(http, tickets, video_id, &aac.url, &aac.bitrate.to_string()).await {
                     Ok(()) => return Ok(()),
                     Err(error) => attempts.push(format!("auto: {error}")),
                 }
@@ -144,12 +162,33 @@ async fn verify_video(
             attempts.push(format!("{profile:?}: no AAC representation"));
             continue;
         };
-        match verify_stream(&http, &aac.url, aac.bitrate).await {
+        match verify_and_cache(http, tickets, video_id, &aac.url, &aac.bitrate.to_string()).await {
             Ok(()) => return Ok(()),
             Err(error) => attempts.push(format!("{profile:?}: {error}")),
         }
     }
     Err(attempts)
+}
+
+// A cache entry is only retained after successful HTTP range checks *and*
+// real PCM decoding. Failed signatures/403s are never kept for reuse.
+async fn verify_and_cache(
+    http: &reqwest::Client,
+    tickets: &mut TicketCache,
+    video_id: &str,
+    url: &str,
+    bitrate: &str,
+) -> Result<(), String> {
+    match verify_stream(http, url, bitrate).await {
+        Ok(()) => {
+            let _ = tickets.insert(video_id, url, bitrate, now_secs());
+            Ok(())
+        }
+        Err(error) => {
+            tickets.remove(video_id);
+            Err(error)
+        }
+    }
 }
 
 /// Never print raw upstream request errors: these can contain signed stream
