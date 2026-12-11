@@ -118,10 +118,10 @@ with tempfile.TemporaryDirectory() as folder:
             raise RuntimeError("Native queue skipped or failed to decode a track")
         if windows:
             readings = [tuple(map(int, row)) for row in re.findall(
-                r"working_peak=(\\d+) commit_peak=(\\d+) private=(\\d+)", queue.stdout
+                r"working_peak=(\d+) commit_peak=(\d+) private=(\d+)", queue.stdout
             )]
             if len(readings) != 3 or max(max(x[0], x[1]) for x in readings) >= limit:
-                raise RuntimeError("Queue memory budget exceeded or counters missing")
+                raise RuntimeError(f"Queue memory budget exceeded or counters missing: {readings}")
         Path("queue.log").write_text(queue.stdout)
 
         queued_error = subprocess.run(
