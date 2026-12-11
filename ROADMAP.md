@@ -6,7 +6,7 @@ Changes are made via PRs; only checked items with supporting evidence are comple
 | Stage | Scope | Progress | Tracking |
 | --- | --- | --- | --- |
 | M1 | WAV/AAC decoder, native byte-range transport, Windows CI, memory profiling | Core implemented; provider and device checks open | [PR #1](https://github.com/Xolo-Gamerz/Veloce/pull/1) |
-| M1 blocker | YouTube music search/stream + HTTP 403 | **Unverified:** only offline fixtures have passed | [Issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) |
+| M1 blocker | YouTube music search/stream + HTTP 403 | **Partial:** fixed-video HTTPS + PCM live verified; search-selected tracks still fail | [Issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) |
 | M1 blocker | Physical WASAPI output | **Unverified:** headless tests do not prove speaker output | [Issue #3](https://github.com/Xolo-Gamerz/Veloce/issues/3) |
 | M2 | GPU-accelerated native Rust UI (no WebView) | Not started | [Issue #4](https://github.com/Xolo-Gamerz/Veloce/issues/4) |
 
