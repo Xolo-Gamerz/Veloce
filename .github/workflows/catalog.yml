@@ -39,6 +39,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: catalog-linux
+      - name: Check Rust formatting
+        run: cargo fmt --check
       - name: Offline catalog regression tests
         run: cargo test --locked --features catalog --example catalog
       - name: Build catalog probe once for both live checks
