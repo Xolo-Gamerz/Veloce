@@ -37,26 +37,34 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Allow a stable video ID to bypass YTM search and distinguish a broken
     // extractor from a song-specific availability or classification failure.
     let requested_video_id = std::env::var("VELOCE_YOUTUBE_VIDEO_ID").ok();
-    let video_id = if let Some(value) = requested_video_id {
+    let video_ids = if let Some(value) = requested_video_id {
         if !is_video_id(&value) {
             return Err("VELOCE_YOUTUBE_VIDEO_ID must be 11 URL-safe characters".into());
         }
         println!("Using explicit diagnostic video ID (YouTube Music search skipped)");
-        value
+        vec![value]
     } else {
         let results = client
             .query()
             .music_search_tracks(query)
             .await
             .map_err(|err| format!("catalog search failed: {}", provider_error_kind(&err)))?;
-        let song = results
-            .items
-            .items
-            .iter()
-            .find(|track| track.track_type.is_track())
-            .ok_or("no official song")?;
-        println!("Official song found: {}", song.name);
-        song.id.clone()
+        // Music search may return a video that is blocked or unplayable on
+        // this runner. Probe up to three distinct tracks before failing.
+        let mut ids = Vec::new();
+        for track in results.items.items.iter().filter(|t| t.track_type.is_track()) {
+            if is_video_id(&track.id) && !ids.contains(&track.id) {
+                println!("Candidate {}: {}", ids.len() + 1, track.name);
+                ids.push(track.id.clone());
+            }
+            if ids.len() == 3 {
+                break;
+            }
+        }
+        if ids.is_empty() {
+            return Err("no playable-looking song IDs from search".into());
+        }
+        ids
     };
 
     let http = reqwest::Client::builder()
@@ -64,13 +72,34 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
 
-    // Start with RustyPipe's built-in fallback/visitor-data policy (this was
-    // the only successful resolver in the original probe). If that fails, try
-    // individual clients and report typed, non-secret failure reasons.
-    // A resolved URL is NOT proof of playable audio: verify first and mid-file
-    // ranges and actual PCM decode.
+    let mut failures = Vec::new();
+    for (index, video_id) in video_ids.iter().enumerate() {
+        match verify_video(&client, video_id, &http).await {
+            Ok(()) => return Ok(()),
+            Err(errors) => failures.push(format!("candidate {}: {}", index + 1, errors.join("; "))),
+        }
+    }
+    Err(format!(
+        "No verified YouTube AAC stream. {}. {}",
+        failures.join(" | "),
+        if botguard.is_none() {
+            "A missing PO token may cause HTTP 403. Install rustypipe-botguard or set VELOCE_BOTGUARD_BIN to its binary path."
+        } else {
+            "PO token helper detected; a YouTube client change or CI runner IP restriction may still block the request."
+        }
+    )
+    .into())
+}
+
+async fn verify_video(
+    client: &RustyPipe,
+    video_id: &str,
+    http: &reqwest::Client,
+) -> Result<(), Vec<String>> {
+    // Use RustyPipe's built-in fallback first, then individual client types.
+    // Keep every failure non-secret; a candidate failure is not a global failure.
     let mut attempts = Vec::new();
-    match client.query().player(&video_id).await {
+    match client.query().player(video_id).await {
         Ok(player) => {
             if let Some(aac) = player
                 .audio_streams
@@ -95,7 +124,7 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         ClientType::Tv,
         ClientType::Android,
     ] {
-        let player = match client.query().player_from_client(&video_id, profile).await {
+        let player = match client.query().player_from_client(video_id, profile).await {
             Ok(player) => player,
             Err(error) => {
                 attempts.push(format!("{profile:?}: {}", provider_error_kind(&error)));
@@ -115,16 +144,7 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
             Err(error) => attempts.push(format!("{profile:?}: {error}")),
         }
     }
-    Err(format!(
-        "No verified YouTube AAC stream. {}. {}",
-        attempts.join("; "),
-        if botguard.is_none() {
-            "A missing PO token may cause HTTP 403. Install rustypipe-botguard or set VELOCE_BOTGUARD_BIN to its binary path."
-        } else {
-            "PO token helper detected; a YouTube client change or CI runner IP restriction may still block the request."
-        }
-    )
-    .into())
+    Err(attempts)
 }
 
 /// Never print raw upstream request errors: these can contain signed stream
