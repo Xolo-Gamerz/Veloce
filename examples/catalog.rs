@@ -1,17 +1,35 @@
-//! Opt-in feasibility probe. Never print media URLs or persist audio.
-use rustypipe::{client::RustyPipe, model::AudioCodec};
-use std::time::Duration;
+//! Optional live YouTube Music feasibility probe; never prints signed media URLs.
+//! The distributed player does not compile this example or its PO-token helper.
+use rustypipe::{
+    client::{ClientType, RustyPipe},
+    model::AudioCodec,
+};
+use std::{path::PathBuf, time::Duration};
+
+const BLOCK: u64 = 64 * 1024;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let query = std::env::args().nth(1).ok_or("expected a song title")?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async { tokio::time::timeout(Duration::from_secs(35), probe(&query)).await? })
+    runtime.block_on(async { tokio::time::timeout(Duration::from_secs(90), probe(&query)).await? })
 }
 
 async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let client = RustyPipe::new();
+    // RustyPipe already knows how to request content- and session-bound PO tokens
+    // when the optional rustypipe-botguard binary is available.
+    let client = match std::env::var_os("VELOCE_BOTGUARD_BIN") {
+        Some(path) => RustyPipe::builder()
+            .botguard_bin(PathBuf::from(path))
+            .build()?,
+        None => RustyPipe::new(),
+    };
+    let botguard = client.version_botguard().await;
+    println!(
+        "PO token helper: {}",
+        botguard.as_deref().unwrap_or("unavailable")
+    );
     let results = client
         .query()
         .music_search_tracks(query)
@@ -24,36 +42,143 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         .find(|track| track.track_type.is_track())
         .ok_or("no official song")?;
     println!("Official song found: {}", song.name);
-    let player = client
-        .query()
-        .player(&song.id)
-        .await
-        .map_err(|_| "stream resolution failed")?;
-    let aac = player
-        .audio_streams
-        .iter()
-        .find(|stream| stream.codec == AudioCodec::Mp4a)
-        .ok_or("no AAC representation")?;
-    println!("Resolved AAC at {} bits/s", aac.bitrate);
-    let mut response = reqwest::Client::new()
-        .get(&aac.url)
-        .header("Range", "bytes=0-65535")
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+
+    // A resolved URL is NOT proof of a playable stream. Try distinct upstream
+    // client profiles and require a *mid-file* range as well as the MP4 header.
+    // A missing PO token can allow the first ~1 MiB but reject the rest.
+    let mut attempts = Vec::new();
+    for profile in [
+        ClientType::Desktop,
+        ClientType::Tv,
+        ClientType::Ios,
+        ClientType::Android,
+    ] {
+        let player = match client.query().player_from_client(&song.id, profile).await {
+            Ok(player) => player,
+            Err(_) => {
+                attempts.push(format!("{profile:?}: player resolution failed"));
+                continue;
+            }
+        };
+        let Some(aac) = player
+            .audio_streams
+            .iter()
+            .find(|stream| stream.codec == AudioCodec::Mp4a)
+        else {
+            attempts.push(format!("{profile:?}: no AAC representation"));
+            continue;
+        };
+        match check_media(&http, &aac.url).await {
+            Ok(total) => {
+                println!(
+                    "Verified AAC at {} bits/s; first and mid-file HTTP 206 ranges ({} bytes total)",
+                    aac.bitrate, total
+                );
+                return Ok(());
+            }
+            Err(error) => attempts.push(format!("{profile:?}: {error}")),
+        }
+    }
+    Err(format!(
+        "No verified YouTube AAC stream. {}. {}",
+        attempts.join("; "),
+        if botguard.is_none() {
+            "A missing PO token may cause HTTP 403. Install rustypipe-botguard or set VELOCE_BOTGUARD_BIN to its binary path."
+        } else {
+            "PO token helper detected; a YouTube client change or CI runner IP restriction may still block the request."
+        }
+    )
+    .into())
+}
+
+async fn check_media(client: &reqwest::Client, url: &str) -> Result<u64, String> {
+    let total = read_range(client, url, 0, true).await?;
+    if total <= BLOCK * 2 {
+        return Err("stream is too short to validate playback beyond the initial range".into());
+    }
+    // Deliberately fetch beyond the first MiB to detect tokenless CDN caps.
+    let offset = (total / 2).max(1_048_576);
+    if offset >= total {
+        return Err("stream too small for a >1 MiB range probe".into());
+    }
+    let next_total = read_range(client, url, offset, false).await?;
+    if next_total != total {
+        return Err("stream length changed between requests".into());
+    }
+    Ok(total)
+}
+
+async fn read_range(
+    client: &reqwest::Client,
+    url: &str,
+    start: u64,
+    expect_mp4: bool,
+) -> Result<u64, String> {
+    let end = start.checked_add(BLOCK - 1).ok_or("range overflow")?;
+    let response = client
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
         .send()
         .await
         .map_err(|_| "media request failed")?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err("HTTP 403 Forbidden (expired URL, missing PO token or blocked IP)".into());
+    }
     if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-        return Err(format!("media range returned {}", response.status()).into());
+        return Err(format!("expected HTTP 206, got {}", response.status()));
     }
-    let mut prefix = Vec::with_capacity(65536);
-    while let Some(chunk) = response.chunk().await.map_err(|_| "media read failed")? {
-        if prefix.len() + chunk.len() > 65536 {
-            return Err("oversized range".into());
+    let content_range = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_content_range)
+        .ok_or("invalid Content-Range")?;
+    let (actual_start, actual_end, total) = content_range;
+    if total == 0 || actual_start != start || actual_end != end.min(total - 1) {
+        return Err("unexpected Content-Range".into());
+    }
+    let expected = (actual_end - actual_start + 1) as usize;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| "failed to read media range")?;
+    if bytes.len() != expected || bytes.len() > BLOCK as usize {
+        return Err("invalid media range length".into());
+    }
+    if expect_mp4 && bytes.get(4..8) != Some(b"ftyp") {
+        return Err("AAC representation did not have an MP4 header".into());
+    }
+    Ok(total)
+}
+
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_content_range;
+
+    #[test]
+    fn accepts_valid_partial_content() {
+        assert_eq!(
+            parse_content_range("bytes 1048576-1114111/4000000"),
+            Some((1_048_576, 1_114_111, 4_000_000))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_or_unknown_ranges() {
+        for value in ["bytes */4000000", "bytes 0-3/*", "bytes a-b/9", "0-3/9"] {
+            assert_eq!(parse_content_range(value), None);
         }
-        prefix.extend_from_slice(&chunk);
     }
-    if prefix.get(4..8) != Some(b"ftyp") {
-        return Err("expected MP4 header".into());
-    }
-    println!("Verified {} bytes of MP4 via HTTP 206", prefix.len());
-    Ok(())
 }
