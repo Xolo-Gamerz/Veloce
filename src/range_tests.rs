@@ -43,6 +43,18 @@ fn rejects_inconsistent_content_ranges() {
     server.join().unwrap();
 }
 
+#[test]
+fn gives_permission_denied_for_http_403() {
+    let (url, server) = fixture(
+        &["403 Forbidden\r\nContent-Length: 0\r\n\r\n"],
+        &["bytes=0-65535"],
+    );
+    let err = RangeReader::open(&url).err().expect("403 must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("HTTP 403"));
+    server.join().unwrap();
+}
+
 fn fixture(
     responses: &'static [&'static str],
     ranges: &'static [&'static str],
