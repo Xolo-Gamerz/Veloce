@@ -1,4 +1,5 @@
 mod range;
+mod queue;
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -19,8 +20,30 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce profile <input> [cycles]\n       veloce device-smoke";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke";
     let command = args.next();
+    if let Some("play-queue" | "profile-queue") = command.as_deref().and_then(OsStr::to_str) {
+        let profile = command.as_deref().and_then(OsStr::to_str) == Some("profile-queue");
+        let entries = queue::parse_entries(args)?;
+        #[cfg(windows)]
+        if profile {
+            windows::sqlite_probe()?;
+        }
+        queue::play_queue(entries, |prepared| {
+            let failure = prepared.failure.clone();
+            let result = process(prepared.input, profile);
+            if let Some(kind) = failure.as_ref().and_then(|flag| flag.get()) {
+                return Err(format!("queued media read failed ({kind})").into());
+            }
+            result?;
+            if profile {
+                #[cfg(windows)]
+                windows::memory()?;
+            }
+            Ok(())
+        })?;
+        return Ok(());
+    }
     let profile = match command.as_deref().and_then(OsStr::to_str) {
         None | Some("--help" | "-h") => {
             println!("{usage}");
