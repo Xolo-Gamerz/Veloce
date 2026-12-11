@@ -52,7 +52,9 @@ impl TicketCache {
     /// Signed URLs without an explicit expiry receive a conservative TTL.
     pub fn insert(&mut self, key: &str, url: &str, bitrate: &str, now: u64) -> bool {
         if key.len() != 11
-            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             || url.len() > MAX_URL_BYTES
             || url.is_empty()
         {
@@ -73,10 +75,9 @@ impl TicketCache {
             .find(|(key, _)| key == "expire" || key == "expires")
             .map(|(_, value)| value.parse::<u64>());
         let expires_at = match explicit_expiry {
-            Some(Ok(ts)) if ts > now.saturating_add(EXPIRY_MARGIN_SECS) => {
-                ts.saturating_sub(EXPIRY_MARGIN_SECS)
-                    .min(now.saturating_add(MAX_TTL_SECS))
-            }
+            Some(Ok(ts)) if ts > now.saturating_add(EXPIRY_MARGIN_SECS) => ts
+                .saturating_sub(EXPIRY_MARGIN_SECS)
+                .min(now.saturating_add(MAX_TTL_SECS)),
             Some(_) => return false,
             None => now.saturating_add(UNKNOWN_TTL_SECS),
         };
@@ -151,7 +152,12 @@ mod tests {
         let mut cache = TicketCache::default();
         assert!(!cache.insert(ID, "http://r1.googlevideo.com/x", "1", 1));
         assert!(!cache.insert(ID, "https://user:pass@r1.googlevideo.com/x", "1", 1));
-        assert!(!cache.insert(ID, &format!("https://example.com/{}", "x".repeat(9000)), "1", 1));
+        assert!(!cache.insert(
+            ID,
+            &format!("https://example.com/{}", "x".repeat(9000)),
+            "1",
+            1
+        ));
         assert!(!cache.insert("not-a-video-id", "https://example.com/x", "1", 1));
     }
 
@@ -167,7 +173,12 @@ mod tests {
     fn least_recently_used_eviction_stays_bounded() {
         let mut cache = TicketCache::default();
         for i in 0..8 {
-            assert!(cache.insert(&format!("{i:011}"), "https://r1.googlevideo.com/x", "1", 100));
+            assert!(cache.insert(
+                &format!("{i:011}"),
+                "https://r1.googlevideo.com/x",
+                "1",
+                100
+            ));
         }
         assert!(cache.get("00000000000", 101).is_some());
         assert!(cache.insert("00000000008", "https://r1.googlevideo.com/x", "1", 101));
