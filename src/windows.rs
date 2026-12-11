@@ -56,3 +56,24 @@ pub fn memory() -> super::Result<()> {
     );
     Ok(())
 }
+
+/// Short, opt-in WASAPI/CPAL output-path probe.
+///
+/// Successfully opening the stream and draining the source does NOT establish
+/// that a listener heard audio; that requires a real endpoint + loopback.
+pub fn device_smoke() -> super::Result<()> {
+    use rodio::{Sink, Source, source::SineWave};
+    use std::time::Duration;
+
+    let stream = rodio::OutputStreamBuilder::open_default_stream()
+        .map_err(|err| format!("no usable Windows audio output endpoint: {err}"))?;
+    let sink = Sink::connect_new(stream.mixer());
+    sink.append(
+        SineWave::new(440.0)
+            .take_duration(Duration::from_millis(250))
+            .amplify(0.02),
+    );
+    sink.sleep_until_end();
+    println!("audio_output_stream=opened; audible_output=unverified");
+    Ok(())
+}
