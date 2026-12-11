@@ -212,13 +212,10 @@ async fn run(mode: &str, arg: Option<&str>) -> Result<(), String> {
             if query.is_empty() || query.len() > 128 {
                 return Err("search text must contain 1-128 bytes".into());
             }
-            let results = tokio::time::timeout(
-                Duration::from_secs(30),
-                client.search(query, None),
-            )
-            .await
-            .map_err(|_| "general search timed out".to_string())?
-            .map_err(|_| "general search failed".to_string())?;
+            let results = tokio::time::timeout(Duration::from_secs(30), client.search(query, None))
+                .await
+                .map_err(|_| "general search timed out".to_string())?
+                .map_err(|_| "general search failed".to_string())?;
             let mut attempts = 0;
             for item in results.items {
                 let SearchResultItem::Video(video) = item else {
@@ -237,7 +234,9 @@ async fn run(mode: &str, arg: Option<&str>) -> Result<(), String> {
                     break;
                 }
             }
-            Err(format!("none of {attempts} general-search videos returned verified AAC"))
+            Err(format!(
+                "none of {attempts} general-search videos returned verified AAC"
+            ))
         }
         _ => Err("use init | fixed <video-id> | search <song title> | search-lite <title>".into()),
     }
@@ -248,8 +247,12 @@ fn main() -> std::process::ExitCode {
     let _ = args.next();
     let mode = args.next().unwrap_or_else(|| "init".to_string());
     let arg = args.next();
-    if args.next().is_some() || !matches!(mode.as_str(), "init" | "fixed" | "search" | "search-lite") {
-        eprintln!("usage: veloce-provider-spike [init|fixed VIDEO_ID|search SONG_TITLE|search-lite SONG_TITLE]");
+    if args.next().is_some()
+        || !matches!(mode.as_str(), "init" | "fixed" | "search" | "search-lite")
+    {
+        eprintln!(
+            "usage: veloce-provider-spike [init|fixed VIDEO_ID|search SONG_TITLE|search-lite SONG_TITLE]"
+        );
         return std::process::ExitCode::FAILURE;
     }
     // Worker threads are short-lived. No Node, Python, Chromium, WebView,
