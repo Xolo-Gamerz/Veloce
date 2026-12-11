@@ -216,7 +216,8 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_content_range;
+    use super::{BLOCK, check_media, parse_content_range};
+    use std::time::Duration;
 
     #[test]
     fn accepts_valid_partial_content() {
