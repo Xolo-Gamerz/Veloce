@@ -1,9 +1,9 @@
 //! Optional live YouTube Music feasibility probe; never prints signed media URLs.
 //! The distributed player does not compile this example or its PO-token helper.
-#[path = "../src/range.rs"]
-mod range;
 #[path = "../src/catalog_cache.rs"]
 mod catalog_cache;
+#[path = "../src/range.rs"]
+mod range;
 
 use catalog_cache::{TicketCache, now_secs};
 
@@ -129,7 +129,9 @@ async fn verify_video(
                 .iter()
                 .find(|stream| stream.codec == AudioCodec::Mp4a)
             {
-                match verify_and_cache(http, tickets, video_id, &aac.url, &aac.bitrate.to_string()).await {
+                match verify_and_cache(http, tickets, video_id, &aac.url, &aac.bitrate.to_string())
+                    .await
+                {
                     Ok(()) => return Ok(()),
                     Err(error) => attempts.push(format!("auto: {error}")),
                 }
