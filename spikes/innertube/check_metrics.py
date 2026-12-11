@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 PROVIDER_LIMIT = 65_000_000
-EXPECTED = ("init", "fixed", "music-search")
+EXPECTED = ("init", "fixed", "music-search", "lite-search")
 
 
 def check(prefix: str, metrics_dir: Path) -> tuple[bool, str]:
