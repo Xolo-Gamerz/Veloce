@@ -82,7 +82,11 @@ fn fixture(
             // Explicitly close the fixture connection so reqwest never tries
             // to reuse a socket that this one-request server immediately drops.
             let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-            write!(stream, "HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n{body}").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
         }
     });
     (url, handle)
