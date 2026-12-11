@@ -128,7 +128,9 @@ fn verify_decoded_audio(url: &str) -> Result<(u32, u16, u64), String> {
         count += 1;
     }
     if let Some(kind) = failure.get() {
-        return Err(format!("HTTPS byte-range read failed during decode ({kind:?})"));
+        return Err(format!(
+            "HTTPS byte-range read failed during decode ({kind:?})"
+        ));
     }
     if count < 4_096 {
         return Err(format!("decoded too few PCM samples: {count}"));
@@ -216,8 +218,7 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, check_media, parse_content_range};
-    use std::time::Duration;
+    use super::*;
 
     #[test]
     fn accepts_valid_partial_content() {
@@ -238,12 +239,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/stream.m4a", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
-            for (attempt, expected_range) in [
-                "range: bytes=0-65535",
-                "range: bytes=2000000-2065535",
-            ]
-            .iter()
-            .enumerate()
+            for (attempt, expected_range) in
+                ["range: bytes=0-65535", "range: bytes=2000000-2065535"]
+                    .iter()
+                    .enumerate()
             {
                 let (mut connection, _) = listener.accept().unwrap();
                 connection
