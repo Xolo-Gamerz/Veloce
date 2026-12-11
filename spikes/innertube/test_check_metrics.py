@@ -19,13 +19,13 @@ class MetricsGateTests(unittest.TestCase):
 
     def test_accepts_all_tracks_with_headroom(self):
         result, _ = self.case({
-            "init": 40_000_000, "fixed": 51_000_000, "music-search": 60_000_000
+            "init": 40_000_000, "fixed": 51_000_000, "music-search": 60_000_000, "lite-search": 42_000_000
         })
         self.assertTrue(result)
 
     def test_rejects_peak_crossing_limit_even_if_probe_exited_success(self):
         result, reason = self.case({
-            "init": 40_000_000, "fixed": 51_000_000, "music-search": PROVIDER_LIMIT + 1
+            "init": 40_000_000, "fixed": 51_000_000, "music-search": PROVIDER_LIMIT + 1, "lite-search": 42_000_000
         })
         self.assertFalse(result)
         self.assertIn("resolver cap", reason)
@@ -37,7 +37,7 @@ class MetricsGateTests(unittest.TestCase):
 
     def test_rejects_no_samples(self):
         result, reason = self.case({
-            "init": 40_000_000, "fixed": 0, "music-search": 60_000_000
+            "init": 40_000_000, "fixed": 0, "music-search": 60_000_000, "lite-search": 42_000_000
         })
         self.assertFalse(result)
         self.assertIn("no RSS samples", reason)
