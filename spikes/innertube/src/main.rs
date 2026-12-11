@@ -185,14 +185,21 @@ async fn run(mode: &str, arg: Option<&str>) -> Result<(), String> {
             .map_err(|_| "YouTube Music search timed out".to_string())?
             .map_err(|_| "YouTube Music search failed".to_string())?;
             let mut attempts = 0;
-            for song in results.songs.iter().filter(|s| valid_id(&s.video_id)).take(3) {
+            for song in results
+                .songs
+                .iter()
+                .filter(|s| valid_id(&s.video_id))
+                .take(3)
+            {
                 attempts += 1;
                 println!("search_candidate={attempts}");
                 if verify_video(&client, &song.video_id).await.is_ok() {
                     return Ok(());
                 }
             }
-            Err(format!("none of {attempts} music-search candidates returned verified AAC"))
+            Err(format!(
+                "none of {attempts} music-search candidates returned verified AAC"
+            ))
         }
         _ => Err("use init | fixed <video-id> | search <song title>".into()),
     }
@@ -239,16 +246,26 @@ mod tests {
 
     #[test]
     fn accepts_only_bounded_googlevideo_https() {
-        assert!(trusted_media_url("https://r1.googlevideo.com/videoplayback?expire=1"));
-        assert!(!trusted_media_url("https://googlevideo.com.attacker.test/x"));
+        assert!(trusted_media_url(
+            "https://r1.googlevideo.com/videoplayback?expire=1"
+        ));
+        assert!(!trusted_media_url(
+            "https://googlevideo.com.attacker.test/x"
+        ));
         assert!(!trusted_media_url("http://r1.googlevideo.com/x"));
         assert!(!trusted_media_url("https://u:p@r1.googlevideo.com/x"));
-        assert!(!trusted_media_url(&format!("https://r1.googlevideo.com/{}", "x".repeat(9000))));
+        assert!(!trusted_media_url(&format!(
+            "https://r1.googlevideo.com/{}",
+            "x".repeat(9000)
+        )));
     }
 
     #[test]
     fn parses_strict_range_headers() {
-        assert_eq!(parse_range("bytes 1048576-1114111/4000000"), Some((1048576, 1114111, 4000000)));
+        assert_eq!(
+            parse_range("bytes 1048576-1114111/4000000"),
+            Some((1048576, 1114111, 4000000))
+        );
         assert_eq!(parse_range("bytes */4000000"), None);
         assert_eq!(parse_range("bytes 12-2/400"), None);
         assert_eq!(parse_range("bytes 0-400/400"), None);
