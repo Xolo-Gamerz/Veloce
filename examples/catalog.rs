@@ -164,7 +164,14 @@ async fn verify_stream(
     bitrate: impl std::fmt::Display,
 ) -> Result<(), String> {
     let total = check_media(http, url).await?;
-    let (sample_rate, channels, samples) = verify_decoded_audio(url)?;
+    // The production RangeReader is synchronous (reqwest::blocking).
+    // Constructing/dropping it inside Tokio's async execution context can
+    // panic, even when YouTube returned valid audio. Isolate that work.
+    let owned_url = url.to_owned();
+    let (sample_rate, channels, samples) =
+        tokio::task::spawn_blocking(move || verify_decoded_audio(&owned_url))
+            .await
+            .map_err(|_| "audio decode worker panicked or was cancelled".to_owned())??;
     println!(
         "Verified AAC at {bitrate} bits/s: first and mid-file HTTP 206 ranges, \
          {total} bytes total, {sample_rate} Hz, {channels} channels, \
@@ -289,6 +296,24 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocking_range_reader_can_run_from_async_probe_without_panicking() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            tokio::task::spawn_blocking(|| {
+                // No server at port 1. The request must fail cleanly, not
+                // panic while constructing or dropping reqwest::blocking.
+                verify_decoded_audio("http://127.0.0.1:1/no-audio.m4a")
+            })
+            .await
+        });
+        assert!(result.is_ok(), "blocking worker itself must not panic");
+        assert!(result.unwrap().is_err(), "fixture endpoint is unavailable");
+    }
 
     #[test]
     fn validates_video_ids_without_accepting_urls() {
