@@ -114,6 +114,14 @@ def main(args: list[str]) -> int:
         f"elapsed_ms={elapsed} exit={child.returncode}"
     )
     print(result, flush=True)
+    # GitHub creates a different GITHUB_STEP_SUMMARY path *per step*.
+    # Save metrics in a fixed workspace directory so a later acceptance gate
+    # can check the observed RSS even for continue-on-error provider probes.
+    if not cfg.case.replace("-", "").replace("_", "").isalnum():
+        parser.error("case must contain only letters, numbers, dashes or underscores")
+    metrics = Path("spikes/innertube/metrics")
+    metrics.mkdir(parents=True, exist_ok=True)
+    (metrics / f"{cfg.case}.txt").write_text(result + "\n", encoding="utf-8")
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as stream:
             stream.write(f"- {result}\n")
