@@ -53,6 +53,18 @@ jobs:
           ./target/release/veloce.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/release/veloce.exe --help
+      - name: Check Windows output-device stream (non-gating)
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          & ./target/release/veloce.exe device-smoke
+          if ($LASTEXITCODE -eq 0) {
+            "### Windows output endpoint: stream opened (audibility unverified)" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } else {
+            Write-Warning "No usable Windows audio output endpoint on hosted CI; physical playback is UNVERIFIED. See issue #3."
+            "### Windows output endpoint: UNVERIFIED (no usable CI device)" | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+          exit 0
       - name: Profile local and HTTPS playback
         timeout-minutes: 2
         run: python ci/profile.py target/release/veloce.exe
