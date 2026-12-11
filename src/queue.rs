@@ -119,8 +119,8 @@ where
         return Err("queue must contain 1-32 tracks".into());
     }
     let prepare_one = Arc::new(prepare_one);
-    let mut current = prepare_one(entries[0].clone())?;
-    for (index, entry) in entries.iter().enumerate() {
+    let mut current = Some(prepare_one(entries[0].clone())?);
+    for index in 0..entries.len() {
         let next = entries.get(index + 1).cloned().map(|next_entry| {
             let opener = Arc::clone(&prepare_one);
             thread::spawn(move || opener(next_entry))
@@ -128,20 +128,21 @@ where
 
         // Never log the entry: signed HTTPS URLs may contain credentials/tokens.
         println!("queue_track={}", index + 1);
-        let failure = current.failure.clone();
-        let consumed = consume(current);
+        let prepared = current.take().ok_or("queue invariant broken")?;
+        let failure = prepared.failure.clone();
+        let consumed = consume(prepared);
         if let Some(kind) = failure.as_ref().and_then(|f| f.get()) {
             return Err(format!("queued media read failed ({kind})").into());
         }
         consumed?;
 
         if let Some(worker) = next {
-            current = worker
-                .join()
-                .map_err(|_| "queue prefetch worker panicked")??;
+            current = Some(
+                worker
+                    .join()
+                    .map_err(|_| "queue prefetch worker panicked")??,
+            );
         }
-        // entry has no debug output by design.
-        let _ = entry;
     }
     Ok(())
 }
