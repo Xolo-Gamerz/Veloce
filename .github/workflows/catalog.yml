@@ -36,10 +36,12 @@ jobs:
         run: cargo test --locked --features catalog --example catalog
 
   live-smoke:
-    if: github.event_name == 'workflow_dispatch' && inputs.live
+    # Provider health is observed on catalog PRs, not used as an unreliable
+    # release gate: YouTube can block cloud runner IPs independently of Veloce.
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.live) }}
     needs: catalog-unit
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,9 +49,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: catalog-linux
-      - name: Install opt-in PO-token helper (not part of veloce.exe)
+      - uses: actions/cache@v4
+        id: botguard-cache
+        with:
+          path: ~/.cargo/bin/rustypipe-botguard
+          key: botguard-${{ runner.os }}-0.1.2
+      - name: Install optional PO-token helper for CI probe
+        if: steps.botguard-cache.outputs.cache-hit != 'true'
         run: cargo install --locked --version 0.1.2 rustypipe-botguard
-      - name: Verify resolved AAC beyond first MiB
+      - name: Verify live media ranges and decoded PCM
+        id: probe
+        continue-on-error: true
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
         run: cargo run --locked --features catalog --example catalog -- 'Beethoven Moonlight Sonata'
+      - name: Publish explicit non-gating provider verdict
+        if: always()
+        env:
+          OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          if [ "$OUTCOME" = success ]; then
+            echo "### Live YouTube AAC: PASS" >> "$GITHUB_STEP_SUMMARY"
+            echo "Verified two HTTP 206 ranges and native PCM decoding." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Live YouTube audio was NOT verified (outcome: $OUTCOME). See issue #2."
+            echo "### Live YouTube AAC: UNVERIFIED ($OUTCOME)" >> "$GITHUB_STEP_SUMMARY"
+            echo "A blocked cloud IP, missing PO token or provider change is not a passing playback test. See issue #2." >> "$GITHUB_STEP_SUMMARY"
+          fi
