@@ -106,11 +106,7 @@ pub fn play_queue(
     drive_queue(entries, prepare, consume)
 }
 
-fn drive_queue<P, C>(
-    entries: Vec<QueueEntry>,
-    prepare_one: P,
-    mut consume: C,
-) -> crate::Result<()>
+fn drive_queue<P, C>(entries: Vec<QueueEntry>, prepare_one: P, mut consume: C) -> crate::Result<()>
 where
     P: Fn(QueueEntry) -> io::Result<Prepared> + Send + Sync + 'static,
     C: FnMut(Prepared) -> crate::Result<()>,
@@ -159,9 +155,13 @@ mod tests {
         assert!(parse_entries(vec![OsString::from("a.wav"); 33]).is_err());
         assert!(parse_entries(vec![OsString::from("http://example.com/a.wav")]).is_err());
         assert!(parse_entries(vec![OsString::from("https://u:p@example.com/a.wav")]).is_err());
-        assert!(parse_entries(vec![OsString::from(format!(
-            "https://example.com/{}", "x".repeat(8192)
-        ))]).is_err());
+        assert!(
+            parse_entries(vec![OsString::from(format!(
+                "https://example.com/{}",
+                "x".repeat(8192)
+            ))])
+            .is_err()
+        );
     }
 
     #[test]
@@ -200,7 +200,9 @@ mod tests {
                     return Err(io::Error::other("expected local file"));
                 };
                 Ok(Prepared {
-                    input: Box::new(io::Cursor::new(value.to_string_lossy().into_owned().into_bytes())),
+                    input: Box::new(io::Cursor::new(
+                        value.to_string_lossy().into_owned().into_bytes(),
+                    )),
                     failure: None,
                 })
             },
