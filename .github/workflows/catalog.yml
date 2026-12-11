@@ -41,6 +41,8 @@ jobs:
           shared-key: catalog-linux
       - name: Check Rust formatting
         run: cargo fmt --check
+      - name: Test resolver resource profiler
+        run: python -m unittest discover -s ci -p 'test_profile_catalog.py'
       - name: Offline catalog regression tests
         run: cargo test --locked --features catalog --example catalog
       - name: Build catalog probe once for both live checks
@@ -62,14 +64,16 @@ jobs:
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
           VELOCE_YOUTUBE_VIDEO_ID: dQw4w9WgXcQ
-        run: ./target/debug/examples/catalog 'YouTube diagnostic'
+          VELOCE_CATALOG_CASE: fixed-video
+        run: python ci/profile_catalog.py ./target/debug/examples/catalog 'YouTube diagnostic'
       - name: Live YouTube Music search decoding check
         id: music
         if: ${{ github.event_name == 'pull_request' || inputs.live }}
         continue-on-error: true
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
-        run: ./target/debug/examples/catalog 'Beethoven Moonlight Sonata'
+          VELOCE_CATALOG_CASE: music-search
+        run: python ci/profile_catalog.py ./target/debug/examples/catalog 'Beethoven Moonlight Sonata'
       - name: Record independent live-provider verdicts
         if: ${{ always() && (github.event_name == 'pull_request' || inputs.live) }}
         env:
