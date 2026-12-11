@@ -2,7 +2,8 @@ mod range;
 
 use std::error::Error;
 use std::ffi::OsStr;
-use std::path::Path;
+#[cfg(windows)]
+mod windows;
 
 fn main() -> std::process::ExitCode {
     match run() {
@@ -14,63 +15,120 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <file.wav|https://host/file.wav>";
-    match args.next().as_deref().and_then(OsStr::to_str) {
-        None | Some("--help" | "-h") => println!("{usage}"),
-        Some("--version" | "-V") => println!("veloce {}", env!("CARGO_PKG_VERSION")),
-        Some("play") => {
-            let input = args.next().ok_or("play requires a WAV file or URL")?;
-            if args.next().is_some() {
-                return Err("play accepts one input".into());
-            }
-            if let Some(url) = input
-                .to_str()
-                .filter(|arg| arg.starts_with("https://") || arg.starts_with("http://"))
-            {
-                play(range::RangeReader::open(url)?)?;
-            } else {
-                play(std::fs::File::open(Path::new(&input))?)?;
-            }
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce profile <input> [cycles]";
+    let command = args.next();
+    let profile = match command.as_deref().and_then(OsStr::to_str) {
+        None | Some("--help" | "-h") => {
+            println!("{usage}");
+            return Ok(());
         }
+        Some("--version" | "-V") => {
+            println!("veloce {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("play") => false,
+        Some("profile") => true,
         _ => return Err(usage.into()),
+    };
+    let input = args.next().ok_or(usage)?;
+    let cycles = if profile {
+        args.next()
+            .map(|n| n.to_string_lossy().parse::<u32>())
+            .transpose()?
+            .unwrap_or(1)
+    } else {
+        1
+    };
+    if args.next().is_some() || !(1..=1000).contains(&cycles) {
+        return Err(usage.into());
+    }
+    #[cfg(windows)]
+    if profile {
+        windows::sqlite_probe()?;
+    }
+    for cycle in 1..=cycles {
+        if let Some(url) = input
+            .to_str()
+            .filter(|arg| arg.starts_with("https://") || arg.starts_with("http://"))
+        {
+            process(range::RangeReader::open(url)?, profile)?;
+        } else {
+            process(std::fs::File::open(&input)?, profile)?;
+        }
+        if profile {
+            println!("cycle={cycle}");
+            #[cfg(windows)]
+            windows::memory()?;
+        }
     }
     Ok(())
 }
 
-#[cfg(windows)]
-fn play(
+fn process(
     input: impl std::io::Read + std::io::Seek + Send + Sync + 'static,
-) -> Result<(), Box<dyn Error>> {
-    use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
-    use std::time::Duration;
+    profile: bool,
+) -> Result<()> {
+    use rodio::{Decoder, Sink, Source, buffer::SamplesBuffer};
 
     let mut source = Decoder::try_from(std::io::BufReader::new(input))?;
     let channels = source.channels();
     let rate = source.sample_rate();
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
-        return Err("unsupported WAV sample rate or channel count".into());
+        return Err("unsupported sample rate or channel count".into());
     }
     let samples_per_block = (rate as usize / 4) * usize::from(channels);
-    let output = OutputStreamBuilder::open_default_stream()?;
-    let sink = Sink::connect_new(output.mixer());
+    #[cfg(windows)]
+    let output = if profile {
+        None
+    } else {
+        Some(rodio::OutputStreamBuilder::open_default_stream()?)
+    };
+    #[cfg(not(windows))]
+    if !profile {
+        return Err("audio output requires Windows".into());
+    }
 
+    let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
+    #[cfg(windows)]
+    let mixer = output
+        .as_ref()
+        .map(|device| device.mixer().clone())
+        .unwrap_or(mixer);
+    let sink = Sink::connect_new(&mixer);
+    let mut count = 0_u64;
+    let mut peak = 0_f32;
     loop {
-        while sink.len() >= 4 {
-            std::thread::sleep(Duration::from_millis(20));
+        while !profile && sink.len() >= 4 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let samples: Vec<_> = source.by_ref().take(samples_per_block).collect();
         if samples.is_empty() {
             break;
         }
+        let len = samples.len();
         sink.append(SamplesBuffer::new(channels, rate, samples));
+        count += len as u64;
+        if profile {
+            for _ in 0..len {
+                let sample = rendered.next().ok_or("mixer stopped early")?;
+                if !sample.is_finite() {
+                    return Err("invalid PCM".into());
+                }
+                peak = peak.max(sample.abs());
+            }
+        }
     }
-    sink.sleep_until_end();
+    if count == 0 {
+        return Err("no audio decoded".into());
+    }
+    if profile {
+        println!("rate={rate} channels={channels} samples={count} peak={peak:.6}");
+    } else {
+        sink.sleep_until_end();
+    }
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn play(_input: impl std::io::Read + std::io::Seek) -> Result<(), Box<dyn Error>> {
-    Err("audio output requires Windows".into())
 }

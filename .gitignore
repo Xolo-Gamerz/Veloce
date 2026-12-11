@@ -1,1 +1,3 @@
 /target/
+/*.log
+/rustypipe_cache.json

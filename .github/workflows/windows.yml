@@ -16,9 +16,24 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: '1.100.1'
+  CARGO_INCREMENTAL: '0'
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup target add x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint-msvc
+          save-if: "true"
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+
   windows:
     runs-on: windows-2025
     timeout-minutes: 15
@@ -26,26 +41,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Rust
-        run: rustup toolchain install $env:RUST_VERSION --profile minimal --component rustfmt,clippy
-      - name: Select Rust
-        run: rustup override set $env:RUST_VERSION
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ env.RUST_VERSION }}-windows-x64
-      - name: Format
-        run: cargo "+$env:RUST_VERSION" fmt --check
-      - name: Lint
-        run: cargo "+$env:RUST_VERSION" clippy --locked --release --all-targets -- -D warnings
-      - name: Test
-        run: cargo "+$env:RUST_VERSION" test --locked --release
-      - name: Build and smoke-test executable
+          shared-key: release-msvc
+          save-if: "true"
+          cache-on-failure: true
+      - name: Release tests and executable
+        run: cargo test --release --locked
+      - name: Smoke test
         run: |
-          cargo "+$env:RUST_VERSION" build --locked --release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/release/veloce.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/release/veloce.exe --help
+      - name: Profile local and HTTPS playback
+        run: python ci/profile.py target/release/veloce.exe
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: playback-traces
+          path: '*.log'
+          retention-days: 14
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: veloce-windows-x64
@@ -55,7 +70,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, lint]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
