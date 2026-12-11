@@ -1,0 +1,126 @@
+use reqwest::blocking::Client;
+use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::time::Duration;
+
+const BLOCK: u64 = 64 * 1024;
+
+pub struct RangeReader {
+    client: Client,
+    url: reqwest::Url,
+    offset: u64,
+    length: Option<u64>,
+    pending: std::io::Cursor<Vec<u8>>,
+}
+
+impl RangeReader {
+    pub fn open(url: &str) -> io::Result<Self> {
+        let url = reqwest::Url::parse(url).map_err(io::Error::other)?;
+        // Permit unencrypted HTTP only for local development fixtures.
+        if url.scheme() != "https"
+            && !(url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
+        {
+            return Err(io::Error::other("remote media requires HTTPS"));
+        }
+        let client = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(io::Error::other)?;
+        let mut reader = Self {
+            client,
+            url,
+            offset: 0,
+            length: None,
+            pending: std::io::Cursor::new(Vec::new()),
+        };
+        reader.fetch()?;
+        Ok(reader)
+    }
+
+    fn fetch(&mut self) -> io::Result<()> {
+        let start = self.offset;
+        let end = start
+            .saturating_add(BLOCK - 1)
+            .min(self.length.unwrap_or(u64::MAX) - 1);
+        let response = self
+            .client
+            .get(self.url.clone())
+            .header(RANGE, format!("bytes={start}-{end}"))
+            .header(ACCEPT_ENCODING, "identity")
+            .send()
+            .map_err(io::Error::other)?;
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(io::Error::other(format!(
+                "expected HTTP 206, got {}",
+                response.status()
+            )));
+        }
+        let (actual_start, actual_end, total) = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| parse_range(value.to_str().ok()?))
+            .ok_or_else(|| io::Error::other("invalid Content-Range"))?;
+        if total == 0
+            || actual_start != start
+            || actual_end != end.min(total - 1)
+            || actual_end < start
+            || self.length.is_some_and(|length| length != total)
+        {
+            return Err(io::Error::other("unexpected Content-Range"));
+        }
+        let expected = actual_end - start + 1;
+        let mut bytes = std::mem::take(self.pending.get_mut());
+        bytes.clear();
+        response.take(expected + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != expected {
+            return Err(io::Error::other("range body length mismatch"));
+        }
+        self.length = Some(total);
+        self.pending = std::io::Cursor::new(bytes);
+        Ok(())
+    }
+}
+
+fn parse_range(value: &str) -> Option<(u64, u64, u64)> {
+    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    Some((start.parse().ok()?, end.parse().ok()?, total.parse().ok()?))
+}
+
+impl Read for RangeReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() || self.offset >= self.length.expect("validated length") {
+            return Ok(0);
+        }
+        if self.pending.position() as usize >= self.pending.get_ref().len() {
+            self.fetch()?;
+        }
+        let read = self.pending.read(buffer)?;
+        self.offset += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for RangeReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let next = match position {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+            SeekFrom::End(delta) => self
+                .length
+                .expect("validated length")
+                .checked_add_signed(delta),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek offset"))?;
+        if next != self.offset {
+            self.pending.get_mut().clear();
+            self.offset = next;
+        }
+        Ok(self.offset)
+    }
+}
+
+#[cfg(test)]
+#[path = "range_tests.rs"]
+mod test_suite;
