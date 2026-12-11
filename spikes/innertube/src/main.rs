@@ -4,7 +4,9 @@
 #[path = "../../../src/range.rs"]
 mod range;
 
-use innertube_rs::{FormatFilter, FormatType, Innertube, MusicSearchFilter, QualityPreference};
+use innertube_rs::{
+    FormatFilter, FormatType, Innertube, MusicSearchFilter, QualityPreference, SearchResultItem,
+};
 use std::time::Duration;
 
 const BLOCK: u64 = 65_536;
@@ -193,15 +195,51 @@ async fn run(mode: &str, arg: Option<&str>) -> Result<(), String> {
             {
                 attempts += 1;
                 println!("search_candidate={attempts}");
-                if verify_video(&client, &song.video_id).await.is_ok() {
-                    return Ok(());
+                match verify_video(&client, &song.video_id).await {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => println!("search_candidate_failure={reason}"),
                 }
             }
             Err(format!(
                 "none of {attempts} music-search candidates returned verified AAC"
             ))
         }
-        _ => Err("use init | fixed <video-id> | search <song title>".into()),
+        "search-lite" => {
+            // Compare the simpler general-search parser with full YouTube Music
+            // parsing. The general results can include non-music videos, so
+            // this is diagnostic only, not a replacement music catalog.
+            let query = arg.ok_or("missing search text")?;
+            if query.is_empty() || query.len() > 128 {
+                return Err("search text must contain 1-128 bytes".into());
+            }
+            let results = tokio::time::timeout(
+                Duration::from_secs(30),
+                client.search(query, None),
+            )
+            .await
+            .map_err(|_| "general search timed out".to_string())?
+            .map_err(|_| "general search failed".to_string())?;
+            let mut attempts = 0;
+            for item in results.items {
+                let SearchResultItem::Video(video) = item else {
+                    continue;
+                };
+                if !valid_id(&video.video_id) {
+                    continue;
+                }
+                attempts += 1;
+                println!("general_search_candidate={attempts}");
+                match verify_video(&client, &video.video_id).await {
+                    Ok(()) => return Ok(()),
+                    Err(reason) => println!("general_search_failure={reason}"),
+                }
+                if attempts >= 3 {
+                    break;
+                }
+            }
+            Err(format!("none of {attempts} general-search videos returned verified AAC"))
+        }
+        _ => Err("use init | fixed <video-id> | search <song title> | search-lite <title>".into()),
     }
 }
 
@@ -210,8 +248,8 @@ fn main() -> std::process::ExitCode {
     let _ = args.next();
     let mode = args.next().unwrap_or_else(|| "init".to_string());
     let arg = args.next();
-    if args.next().is_some() || !matches!(mode.as_str(), "init" | "fixed" | "search") {
-        eprintln!("usage: veloce-provider-spike [init|fixed VIDEO_ID|search SONG_TITLE]");
+    if args.next().is_some() || !matches!(mode.as_str(), "init" | "fixed" | "search" | "search-lite") {
+        eprintln!("usage: veloce-provider-spike [init|fixed VIDEO_ID|search SONG_TITLE|search-lite SONG_TITLE]");
         return std::process::ExitCode::FAILURE;
     }
     // Worker threads are short-lived. No Node, Python, Chromium, WebView,
