@@ -34,3 +34,17 @@ The catalog uses an **in-memory only** cache of at most eight signed HTTPS media
 A green catalog workflow means the **offline unit tests passed**, not that YouTube Music is fully supported. The job reports independent, non-gating live verdicts for a fixed video and a search-selected music track. The catalog workflow uses a single Linux runner, one Cargo cache restore, and Node 24-based `actions/cache@v5`; the Windows workflow builds only code relevant to the distributed executable. Installing Bun or Node is unnecessary for a Rust/Cargo build.
 
 **Limits:** Veloce currently has no GUI/queue/prefetch path to consume the cache across tracks, and the optional Botguard helper has not been included in whole-process Windows resource measurements. General search-selected YouTube Music playback remains blocked by outdated upstream signature extraction on some tracks (issue #2). Do not interpret the cache or fixed-video live pass as a full native-only YouTube integration.
+
+## Native playback queue (Windows .exe)
+
+The shipped executable supports a bounded, **one-track-ahead native queue** using local WAV/M4A or direct HTTPS audio sources:
+
+```powershell
+.\veloce.exe play-queue "C:\Music\first.m4a" "https://your-server.example/second.m4a" "C:\Music\third.wav"
+.\veloce.exe profile-queue "C:\Music\first.m4a" "C:\Music\third.wav"
+```
+
+The queue accepts **1–32 inputs**, opens exactly one upcoming media source on a background thread, and buffers a maximum of one 64 KiB HTTP block for that next source. It does not download complete songs, open multiple audio devices at once, or spawn a second JavaScript / token generator. The queue detects a failed network read after decoding and returns a non-zero process exit code. CI plays a local WAV → loopback HTTPS WAV → AAC sequence and injects an interrupted HTTP-range stream, checking output and the 90 MB process budget. This is a sequential queue, **not gapless playback or catalog-based prefetch**.
+
+**YouTube Music limitation:** The official YouTube API policies do not provide an unrestricted audio-only streaming API. Our optional RustyPipe diagnostic can resolve and decode a fixed video with the separate Botguard helper, but search-selected tracks still fail signature deciphering or CI access controls. The helper is not shipped in `veloce.exe`, and native, reliable YouTube Music playback has **not** been completed. Follow [issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) for supported provider options and the remaining blocker.
+
