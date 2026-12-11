@@ -4,13 +4,15 @@ on:
   pull_request:
     paths:
       - 'examples/catalog.rs'
+      - 'src/catalog_cache.rs'
+      - 'src/range.rs'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/catalog.yml'
   workflow_dispatch:
     inputs:
       live:
-        description: 'Run live YouTube AAC range check (network-dependent, may be blocked on CI)'
+        description: 'Run live YouTube AAC range checks (network-dependent)'
         type: boolean
         default: false
 
@@ -21,30 +23,13 @@ concurrency:
   group: catalog-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  catalog-unit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: catalog-linux
-      - name: Unit-test catalog probe without network
-        run: cargo test --locked --features catalog --example catalog
+env:
+  CARGO_INCREMENTAL: '0'
 
-  live-smoke:
-    # Run both paths in parallel. One stable video does not prove YouTube Music
-    # search selection works; both outcomes are individually reported.
-    name: live-smoke (${{ matrix.mode }})
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.live) }}
-    needs: catalog-unit
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [fixed-video, music-search]
+jobs:
+  catalog:
+    # One runner and one Rust dependency cache for offline, fixed-video and
+    # music-search checks. Avoid duplicate matrix checkouts / 250 MB restores.
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -54,37 +39,49 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: catalog-linux
+      - name: Offline catalog regression tests
+        run: cargo test --locked --features catalog --example catalog
+      - name: Build catalog probe once for both live checks
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        run: cargo build --locked --features catalog --example catalog
       - uses: actions/cache@v5
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
         id: botguard-cache
         with:
           path: ~/.cargo/bin/rustypipe-botguard
           key: botguard-${{ runner.os }}-0.1.2
-      - name: Install optional PO-token helper for CI probe
-        if: steps.botguard-cache.outputs.cache-hit != 'true'
+      - name: Install optional PO-token helper for CI (never shipped)
+        if: ${{ (github.event_name == 'pull_request' || inputs.live) && steps.botguard-cache.outputs.cache-hit != 'true' }}
         run: cargo install --locked --version 0.1.2 rustypipe-botguard
-      - name: Verify live media ranges and decoded PCM
-        id: probe
+      - name: Live fixed-video decoding check
+        id: fixed
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
         continue-on-error: true
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
-          CASE: ${{ matrix.mode }}
-        run: |
-          if [ "$CASE" = fixed-video ]; then
-            VELOCE_YOUTUBE_VIDEO_ID=dQw4w9WgXcQ cargo run --locked --features catalog --example catalog -- 'YouTube diagnostic'
-          else
-            cargo run --locked --features catalog --example catalog -- 'Beethoven Moonlight Sonata'
-          fi
-      - name: Publish explicit non-gating provider verdict
-        if: always()
+          VELOCE_YOUTUBE_VIDEO_ID: dQw4w9WgXcQ
+        run: ./target/debug/examples/catalog 'YouTube diagnostic'
+      - name: Live YouTube Music search decoding check
+        id: music
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        continue-on-error: true
         env:
-          OUTCOME: ${{ steps.probe.outcome }}
-          CASE: ${{ matrix.mode }}
+          VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
+        run: ./target/debug/examples/catalog 'Beethoven Moonlight Sonata'
+      - name: Record independent live-provider verdicts
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.live) }}
+        env:
+          FIXED: ${{ steps.fixed.outcome }}
+          MUSIC: ${{ steps.music.outcome }}
         run: |
-          if [ "$OUTCOME" = success ]; then
-            echo "### Live YouTube AAC ($CASE): PASS" >> "$GITHUB_STEP_SUMMARY"
-            echo "Verified two HTTP 206 ranges and native PCM decoding." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::Live YouTube audio was NOT verified (outcome: $OUTCOME). See issue #2."
-            echo "### Live YouTube AAC ($CASE): UNVERIFIED ($OUTCOME)" >> "$GITHUB_STEP_SUMMARY"
-            echo "A blocked cloud IP, missing PO token or provider change is not a passing playback test. See issue #2." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for case in fixed music; do
+            if [ "$case" = fixed ]; then outcome="$FIXED"; else outcome="$MUSIC"; fi
+            if [ "$outcome" = success ]; then
+              echo "### YouTube $case: PASS" >> "$GITHUB_STEP_SUMMARY"
+              echo "Verified two HTTP 206 ranges and native AAC-to-PCM decoding." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::YouTube $case NOT verified ($outcome); see issue #2."
+              echo "### YouTube $case: UNVERIFIED ($outcome)" >> "$GITHUB_STEP_SUMMARY"
+              echo "Provider errors and CI IP restrictions do not count as passing playback." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
