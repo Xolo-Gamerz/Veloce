@@ -1,6 +1,6 @@
 # Veloce
 
-Native Rust playback prototype for Windows x64. Download **veloce-windows-x64** from a successful Windows x64 Actions run and extract `veloce.exe`. Version tags publish the executable to GitHub Releases.
+Native Rust playback prototype for Windows x64. See the [development roadmap](ROADMAP.md) and [live issue tracker](https://github.com/Xolo-Gamerz/Veloce/issues/5) for milestone status. Download **veloce-windows-x64** from a successful Windows x64 Actions run and extract `veloce.exe`. Version tags publish the executable to GitHub Releases.
 
 ```powershell
 .\veloce.exe play "C:\Music\example.m4a"
@@ -20,4 +20,6 @@ The Actions summary lists process high-water marks and private commit growth. Th
 
 ## Catalog feasibility
 
-`cargo run --locked --features catalog --example catalog -- "Beethoven Moonlight Sonata"` runs the optional RustyPipe probe. It searches for an official song, resolves an AAC representation and checks a bounded MP4 range. This network-dependent diagnostic uses RustyPipe's QuickJS dependency and is excluded from the distributed player. A successful search can still lead to a rejected media request. The player accepts direct inputs only.
+`cargo run --locked --features catalog --example catalog -- "Beethoven Moonlight Sonata"` runs the optional RustyPipe probe. It searches for an official song, resolves an AAC representation and checks a bounded MP4 range. This network-dependent diagnostic uses RustyPipe's QuickJS dependency and is excluded from the distributed player. The probe now verifies two bounded HTTP 206 ranges and attempts real PCM decoding through Veloce's native HTTPS range reader. RustyPipe can optionally invoke an external `rustypipe-botguard` executable for PO tokens; it is **not bundled** with Veloce. Set `VELOCE_BOTGUARD_BIN` to its executable path when needed. The catalog CI runs offline regression tests, then reports a separate non-gating live smoke verdict; a cloud IP restriction or HTTP 403 is reported as **unverified**, not a pass. The distributed player still accepts direct inputs only.
+
+`veloce device-smoke` opens the default Windows audio output and plays a 250 ms low-volume test tone when an endpoint exists. Hosted CI reports **unverified** if no output device exists. An opened stream alone does not prove audible audio on Windows 10/11 physical speakers; see [#3](https://github.com/Xolo-Gamerz/Veloce/issues/3).
