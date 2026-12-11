@@ -107,6 +107,32 @@ with tempfile.TemporaryDirectory() as folder:
     with https(root) as (url, trust):
         profile("https", url, VELOCE_LOOPBACK_CA=trust)
 
+        # Real shipped CLI queue: the next HTTPS reader opens concurrently
+        # while the current local track decodes; only one lookahead is allowed.
+        queue = subprocess.run(
+            [binary, "profile-queue", str(local), url, "tests/fixtures/tone.m4a"],
+            capture_output=True, text=True, timeout=40, check=True,
+            env={**os.environ, "VELOCE_LOOPBACK_CA": trust},
+        )
+        if queue.stdout.count("queue_track=") != 3 or queue.stdout.count("rate=") != 3:
+            raise RuntimeError("Native queue skipped or failed to decode a track")
+        if windows:
+            readings = [tuple(map(int, row)) for row in re.findall(
+                r"working_peak=(\\d+) commit_peak=(\\d+) private=(\\d+)", queue.stdout
+            )]
+            if len(readings) != 3 or max(max(x[0], x[1]) for x in readings) >= limit:
+                raise RuntimeError("Queue memory budget exceeded or counters missing")
+        Path("queue.log").write_text(queue.stdout)
+
+        queued_error = subprocess.run(
+            [binary, "profile-queue", str(local),
+             url.replace("/tone.wav", "/interrupted.wav")],
+            capture_output=True, text=True, timeout=30,
+            env={**os.environ, "VELOCE_LOOPBACK_CA": trust},
+        )
+        if queued_error.returncode == 0 or "queued media read failed" not in queued_error.stderr:
+            raise RuntimeError("Queued stream failure was not propagated")
+
         interrupted = subprocess.run(
             [binary, "profile", url.replace("/tone.wav", "/interrupted.wav")],
             capture_output=True, text=True, timeout=20, env={**os.environ, "VELOCE_LOOPBACK_CA": trust})
