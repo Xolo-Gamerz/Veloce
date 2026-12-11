@@ -161,7 +161,7 @@ fn is_video_id(value: &str) -> bool {
 async fn verify_stream(
     http: &reqwest::Client,
     url: &str,
-    bitrate: u64,
+    bitrate: impl std::fmt::Display,
 ) -> Result<(), String> {
     let total = check_media(http, url).await?;
     let (sample_rate, channels, samples) = verify_decoded_audio(url)?;
