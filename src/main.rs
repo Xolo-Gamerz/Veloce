@@ -1,5 +1,5 @@
-mod range;
 mod queue;
+mod range;
 
 use std::error::Error;
 use std::ffi::OsStr;
