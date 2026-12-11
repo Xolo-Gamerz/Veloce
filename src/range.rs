@@ -61,6 +61,12 @@ impl RangeReader {
             .header(ACCEPT_ENCODING, "identity")
             .send()
             .map_err(io::Error::other)?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "media HTTP 403 Forbidden: the signed URL may be expired or the provider requires authentication",
+            ));
+        }
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(io::Error::other(format!(
                 "expected HTTP 206, got {}",
