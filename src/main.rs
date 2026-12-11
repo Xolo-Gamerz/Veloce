@@ -19,7 +19,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce profile <input> [cycles]";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce profile <input> [cycles]\n       veloce device-smoke";
     let command = args.next();
     let profile = match command.as_deref().and_then(OsStr::to_str) {
         None | Some("--help" | "-h") => {
@@ -28,6 +28,16 @@ fn run() -> Result<()> {
         }
         Some("--version" | "-V") => {
             println!("veloce {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("device-smoke") => {
+            if args.next().is_some() {
+                return Err(usage.into());
+            }
+            #[cfg(windows)]
+            windows::device_smoke()?;
+            #[cfg(not(windows))]
+            return Err("device-smoke requires Windows".into());
             return Ok(());
         }
         Some("play") => false,
