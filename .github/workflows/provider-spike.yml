@@ -1,0 +1,118 @@
+name: Experimental native provider benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'spikes/innertube/**'
+      - '.github/workflows/provider-spike.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: provider-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  SPIKE_MANIFEST: spikes/innertube/Cargo.toml
+
+jobs:
+  linux-provider:
+    name: Linux provider memory / compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'spikes/innertube -> target'
+          shared-key: innertube-spike-linux
+      - name: Verify formatter
+        run: cargo fmt --all --manifest-path "$SPIKE_MANIFEST" --check
+      - name: Compile / run isolated fixture tests
+        run: cargo test --manifest-path "$SPIKE_MANIFEST" --release
+      - name: Build candidate (not Veloce exe)
+        run: cargo build --manifest-path "$SPIKE_MANIFEST" --release --bin veloce-provider-spike
+      - name: Measure warm resolver memory (65 MB guard)
+        id: init
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case linux-init --max-mb 65 --timeout 75 -- spikes/innertube/target/release/veloce-provider-spike init
+      - name: Live fixed-video AAC and RSS test
+        id: fixed
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case linux-fixed --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike fixed dQw4w9WgXcQ
+      - name: Live YouTube Music search and RSS test
+        id: search
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case linux-music-search --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike search 'Beethoven Moonlight Sonata'
+      - name: Enforce observed memory budget and report separately from provider failures
+        if: always()
+        env:
+          INIT: ${{ steps.init.outcome }}
+          FIXED: ${{ steps.fixed.outcome }}
+          SEARCH: ${{ steps.search.outcome }}
+        run: |
+          echo "### Experimental innertube-rs: Linux verdict" >> "$GITHUB_STEP_SUMMARY"
+          echo "Init=$INIT, fixed-video=$FIXED, search=$SEARCH. Live failure is UNVERIFIED, not a playback pass." >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'verdict=memory-limit' "$GITHUB_STEP_SUMMARY"; then
+            echo "::error::Candidate exceeded 65 MB resolver RSS cap. Do not ship."
+            exit 1
+          fi
+          if [ "$INIT" != success ] || [ "$FIXED" != success ] || [ "$SEARCH" != success ]; then
+            echo "::warning::Provider adoption NOT approved: live coverage or initialization failed."
+          fi
+
+  windows-provider:
+    name: Windows native resolver RAM / compatibility
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'spikes/innertube -> target'
+          shared-key: innertube-spike-windows
+      - name: Build and test isolated provider candidate
+        shell: pwsh
+        run: |
+          cargo test --manifest-path "$env:SPIKE_MANIFEST" --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path "$env:SPIKE_MANIFEST" --release --bin veloce-provider-spike
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure in-process native provider startup RSS
+        id: init
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case windows-init --max-mb 65 --timeout 75 -- spikes/innertube/target/release/veloce-provider-spike.exe init
+      - name: Live AAC verification and resident memory
+        id: fixed
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case windows-fixed --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike.exe fixed dQw4w9WgXcQ
+      - name: Live music search verification and resident memory
+        id: search
+        continue-on-error: true
+        run: python spikes/innertube/measure.py --case windows-music-search --max-mb 65 --timeout 100 -- spikes/innertube/target/release/veloce-provider-spike.exe search 'Beethoven Moonlight Sonata'
+      - name: Enforce Windows candidate RSS budget
+        if: always()
+        shell: pwsh
+        env:
+          INIT: ${{ steps.init.outcome }}
+          FIXED: ${{ steps.fixed.outcome }}
+          SEARCH: ${{ steps.search.outcome }}
+        run: |
+          "### Experimental innertube-rs: Windows verdict" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "Init=$env:INIT, fixed=$env:FIXED, search=$env:SEARCH; live playback must pass separately." | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          $summary = Get-Content $env:GITHUB_STEP_SUMMARY -Raw
+          if ($summary -match 'verdict=memory-limit') {
+            Write-Error "Candidate exceeds 65 MB RSS cap. Do not ship."
+            exit 1
+          }
+          if ($env:INIT -ne 'success' -or $env:FIXED -ne 'success' -or $env:SEARCH -ne 'success') {
+            Write-Warning "Provider adoption NOT approved. Do not call a green job a successful live stream."
+          }
