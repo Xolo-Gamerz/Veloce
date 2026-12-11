@@ -79,7 +79,14 @@ fn fixture(
                     .to_ascii_lowercase()
                     .contains(&format!("range: {range}\r\n"))
             );
-            write!(stream, "HTTP/1.1 {response}").unwrap();
+            // Explicitly close the fixture connection so reqwest never tries
+            // to reuse a socket that this one-request server immediately drops.
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
         }
     });
     (url, handle)
