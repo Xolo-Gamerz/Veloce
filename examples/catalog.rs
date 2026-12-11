@@ -52,7 +52,12 @@ async fn probe(query: &str) -> Result<(), Box<dyn std::error::Error>> {
         // Music search may return a video that is blocked or unplayable on
         // this runner. Probe up to three distinct tracks before failing.
         let mut ids = Vec::new();
-        for track in results.items.items.iter().filter(|t| t.track_type.is_track()) {
+        for track in results
+            .items
+            .items
+            .iter()
+            .filter(|t| t.track_type.is_track())
+        {
             if is_video_id(&track.id) && !ids.contains(&track.id) {
                 println!("Candidate {}: {}", ids.len() + 1, track.name);
                 ids.push(track.id.clone());
