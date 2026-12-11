@@ -62,7 +62,10 @@ jobs:
         continue-on-error: true
         env:
           VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
-        run: cargo run --locked --features catalog --example catalog -- 'Beethoven Moonlight Sonata'
+          # Stable, well-known non-live video: avoid a changing search result
+          # while debugging extractor/client policy.
+          VELOCE_YOUTUBE_VIDEO_ID: dQw4w9WgXcQ
+        run: cargo run --locked --features catalog --example catalog -- 'YouTube diagnostic'
       - name: Publish explicit non-gating provider verdict
         if: always()
         env:
