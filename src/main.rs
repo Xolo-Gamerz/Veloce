@@ -55,7 +55,13 @@ fn run() -> Result<()> {
             .to_str()
             .filter(|arg| arg.starts_with("https://") || arg.starts_with("http://"))
         {
-            process(range::RangeReader::open(url)?, profile)?;
+            let reader = range::RangeReader::open(url)?;
+            let failure = reader.failure.clone();
+            let result = process(reader, profile);
+            if let Some(kind) = failure.get() {
+                return Err(format!("media read failed ({kind})").into());
+            }
+            result?;
         } else {
             process(std::fs::File::open(&input)?, profile)?;
         }

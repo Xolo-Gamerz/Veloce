@@ -1,11 +1,14 @@
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const BLOCK: u64 = 64 * 1024;
 
 pub struct RangeReader {
+    // Rodio's sample iterator can turn a read error into end-of-stream.
+    pub failure: Arc<OnceLock<io::ErrorKind>>,
     client: Client,
     url: reqwest::Url,
     offset: u64,
@@ -22,12 +25,20 @@ impl RangeReader {
         {
             return Err(io::Error::other("remote media requires HTTPS"));
         }
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(io::Error::other)?;
+            .redirect(reqwest::redirect::Policy::none());
+        if matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
+            builder = builder.no_proxy();
+            if let Some(path) = std::env::var_os("VELOCE_LOOPBACK_CA") {
+                let cert = reqwest::Certificate::from_pem(&std::fs::read(path)?)
+                    .map_err(io::Error::other)?;
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        let client = builder.build().map_err(io::Error::other)?;
         let mut reader = Self {
+            failure: Arc::default(),
             client,
             url,
             offset: 0,
@@ -94,7 +105,9 @@ impl Read for RangeReader {
             return Ok(0);
         }
         if self.pending.position() as usize >= self.pending.get_ref().len() {
-            self.fetch()?;
+            self.fetch().inspect_err(|err| {
+                let _ = self.failure.set(err.kind());
+            })?;
         }
         let read = self.pending.read(buffer)?;
         self.offset += read as u64;

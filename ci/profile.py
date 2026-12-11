@@ -27,6 +27,8 @@ def wav():
 audio = wav()
 
 class Media(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *_):
         pass
 
@@ -38,6 +40,8 @@ class Media(BaseHTTPRequestHandler):
         end = min(end, len(audio) - 1)
         if not 0 <= start <= end or end - start >= 65536:
             return self.send_error(416)
+        if self.path == "/interrupted.wav" and start >= 65536:
+            return self.send_error(503)
         data = audio[start:end + 1]
         self.send_response(206)
         self.send_header("Content-Range", f"bytes {start}-{end}/{len(audio)}")
@@ -55,23 +59,15 @@ def https(directory):
                    check=True, stderr=subprocess.PIPE)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    if windows:
-        subprocess.run(["certutil", "-user", "-addstore", "Root", cert], check=True)
-    try:
-        with ThreadingHTTPServer(("127.0.0.1", 0), Media) as server:
-            server.socket = context.wrap_socket(server.socket, server_side=True)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                yield f"https://127.0.0.1:{server.server_port}/tone.wav", cert
-            finally:
-                server.shutdown()
-                thread.join()
-    finally:
-        if windows:
-            import hashlib
-            thumbprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert(Path(cert).read_text())).hexdigest()
-            subprocess.run(["certutil", "-user", "-delstore", "Root", thumbprint], check=True)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Media) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"https://127.0.0.1:{server.server_port}/tone.wav", cert
+        finally:
+            server.shutdown()
+            thread.join()
 
 def profile(label, source, **env):
     result = subprocess.run([binary, "profile", source, str(cycles)], text=True,
@@ -109,4 +105,10 @@ with tempfile.TemporaryDirectory() as folder:
     profile("wav", local)
     profile("aac", "tests/fixtures/tone.m4a")
     with https(root) as (url, trust):
-        profile("https", url, SSL_CERT_FILE=trust)
+        profile("https", url, VELOCE_LOOPBACK_CA=trust)
+
+        interrupted = subprocess.run(
+            [binary, "profile", url.replace("/tone.wav", "/interrupted.wav")],
+            capture_output=True, text=True, timeout=20, env={**os.environ, "VELOCE_LOOPBACK_CA": trust})
+        if interrupted.returncode == 0 or "media read failed" not in interrupted.stderr:
+            raise RuntimeError(f"Expected a transport failure, got {interrupted!r}")

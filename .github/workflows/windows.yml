@@ -47,6 +47,8 @@ jobs:
           save-if: "true"
           cache-on-failure: true
       - name: Release tests and executable
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ github.event_name == 'pull_request' && '1' || '3' }}
         run: cargo test --release --locked
       - name: Smoke test
         run: |
@@ -54,6 +56,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/release/veloce.exe --help
       - name: Profile local and HTTPS playback
+        timeout-minutes: 2
         run: python ci/profile.py target/release/veloce.exe
       - uses: actions/upload-artifact@v7.0.2
         if: always()
