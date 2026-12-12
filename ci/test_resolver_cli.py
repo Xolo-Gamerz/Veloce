@@ -71,17 +71,14 @@ def main():
                 raise RuntimeError("staged AAC mismatch or cleanup failure")
             if "private-fixture" in result.stderr or list(Path(root).iterdir()):
                 raise RuntimeError("staged transfer leaked private data or temp files")
-    # A real fragmented MP4 fixture generated only in CI, not a runtime dependency.
+    # A real fragmented MP4 fixture constructed from committed AAC packets.
     # The producer waits for a gate that is opened ONLY after the player emits PCM.
     # A full-file buffering implementation deadlocks and fails this test.
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         media = root / "fragmented.m4a"
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-                        "-i", "sine=frequency=440:sample_rate=44100", "-t", "24",
-                        "-c:a", "aac", "-b:a", "128k", "-movflags",
-                        "+frag_keyframe+empty_moov+default_base_moof",
-                        "-frag_duration", "1000000", str(media)], check=True, timeout=30)
+        from fragmented_fixture import fragmented_aac
+        media.write_bytes(fragmented_aac(aac.read_bytes()))
         baseline = subprocess.run([binary, "profile", media], capture_output=True,
                                   text=True, check=True, timeout=30)
         rate, channels, samples = map(int, re.search(

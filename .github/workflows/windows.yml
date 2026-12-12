@@ -156,6 +156,7 @@ jobs:
           if ($line -notmatch 'samples=(\d+) peak=([0-9.]+)$') { throw 'Missing PCM metrics' }
           if ([long]$Matches[1] -le 4096 -or [double]$Matches[2] -le 0.000001) { throw 'Insufficient non-silent PCM' }
           if ($output -notcontains 'youtube_track=1' -or $output -notcontains 'youtube_full_track=pass') { throw 'Playback incomplete' }
+          if ($output -notcontains 'first_pcm_before_pipe_eof=true') { throw 'Incremental delivery unverified' }
           'Authorized live native decode: PASS (audibility unverified)' | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
   release:
