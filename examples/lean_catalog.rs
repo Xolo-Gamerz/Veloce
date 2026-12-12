@@ -1,11 +1,10 @@
 //! Lean provider feasibility probe: uses the exact shipped range transport.
 //! This example is not linked into the default Veloce executable.
-#[path = "../src/lean_provider.rs"]
-mod lean_provider;
 #[path = "../src/range.rs"]
 mod range;
 
-use lean_provider::{LeanProvider, MusicProvider, ProviderError};
+use veloce::providers::youtube::LeanProvider;
+use veloce::providers::{MusicProvider, ProviderError};
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 

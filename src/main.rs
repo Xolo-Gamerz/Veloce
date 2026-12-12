@@ -3,6 +3,7 @@ mod range;
 
 use std::error::Error;
 use std::ffi::OsStr;
+use veloce::providers::{MusicProvider, direct::DirectProvider};
 #[cfg(windows)]
 mod windows;
 
@@ -20,8 +21,55 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]";
     let command = args.next();
+    if let Some(mode @ ("catalog-search" | "play-catalog" | "profile-catalog")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        let manifest = args.next().ok_or("missing catalog manifest path")?;
+        let mut provider = DirectProvider::open(manifest)?;
+        if mode == "catalog-search" {
+            let query = args.next().ok_or("missing catalog query")?;
+            let query = query.to_str().ok_or("query must be Unicode")?;
+            if args.next().is_some() {
+                return Err("catalog-search expects one query".into());
+            }
+            for track in provider.search(query)? {
+                println!("{} | {} | {}", track.id, track.title, track.artist);
+            }
+            return Ok(());
+        }
+        let ids: Vec<_> = args.take(33).collect();
+        if ids.is_empty() || ids.len() > 32 {
+            return Err("catalog playback requires 1-32 track IDs".into());
+        }
+        let profile = mode == "profile-catalog";
+        #[cfg(windows)]
+        if profile {
+            windows::sqlite_probe()?;
+        }
+        // Resolve only when needed, so an explicitly expiring ticket is
+        // validated immediately before opening its audio stream.
+        for (index, id) in ids.iter().enumerate() {
+            let id = id.to_str().ok_or("invalid track ID")?;
+            let ticket = provider.resolve(id)?;
+            let reader = range::RangeReader::open(&ticket.url).map_err(|error| {
+                std::io::Error::new(error.kind(), "could not open authorized catalog audio")
+            })?;
+            let failure = reader.failure.clone();
+            let result = process(reader, profile);
+            if let Some(kind) = failure.get() {
+                return Err(format!("catalog media read failed ({kind})").into());
+            }
+            result?;
+            println!("catalog_track={}", index + 1);
+            #[cfg(windows)]
+            if profile {
+                windows::memory()?;
+            }
+        }
+        return Ok(());
+    }
     if let Some("play-queue" | "profile-queue") = command.as_deref().and_then(OsStr::to_str) {
         let profile = command.as_deref().and_then(OsStr::to_str) == Some("profile-queue");
         let entries = queue::parse_entries(args)?;

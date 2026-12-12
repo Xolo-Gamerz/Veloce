@@ -3,7 +3,8 @@ name: Lean native provider checks
 on:
   pull_request:
     paths:
-      - 'src/lean_provider.rs'
+      - 'src/providers/**'
+      - 'src/lib.rs'
       - 'src/range.rs'
       - 'src/range_tests.rs'
       - 'examples/lean_catalog.rs'
@@ -13,6 +14,8 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/lean-provider.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -49,7 +52,7 @@ jobs:
       - name: Verify exact peak memory gate
         run: python -m unittest discover -s ci -p 'test_profile_lean.py'
       - name: Native provider unit and transport tests
-        run: cargo test --locked --release --features lean-provider --example lean_catalog
+        run: cargo test --locked --release --features lean-provider --lib --example lean_catalog
       - name: Build only the lean provider experiment
         run: cargo build --locked --release --features lean-provider --example lean_catalog
       - name: Verify no heavy extractor in activated dependency tree

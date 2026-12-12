@@ -14,7 +14,7 @@ rodio = { version = "=0.21.1", default-features = false, features = ["playback"]
 
 [features]
 catalog = ["dep:rustypipe", "dep:tokio"]
-lean-provider = ["dep:serde_json"]
+lean-provider = []
 
 [dependencies.rustypipe]
 version = "=0.11.4"
@@ -31,7 +31,6 @@ required-features = ["catalog"]
 
 [dependencies.serde_json]
 version = "=1.0.157"
-optional = true
 
 [[example]]
 name = "lean_catalog"

@@ -62,3 +62,21 @@ cargo run --locked --release --features lean-provider --example lean_catalog -- 
 The anonymous private Music endpoint is **unsupported and experimental**. It accepts only provider-returned direct, non-DRM AAC HTTPS streams. Cipher-only formats, authentication requirements and HTTP 403/429 are explicit failures; there is no token generator or device-identity rotation. A missing public client-version field can optionally use an explicitly configured `VELOCE_MUSIC_CLIENT_VERSION`; the CI pin is taken from the prior reference library and is not a guarantee of compatibility. Do not distribute an audio-only YouTube integration without appropriate authorization.
 
 The dedicated [lean provider CI](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/lean-provider.yml) gates **40 MB peak RSS** and, on Windows, **65 MB peak commit** using OS-maintained high-water marks, and runs actual AAC fixture decoding and a denied-request test. It reports live metadata and live audio verdicts separately. A green fixture/memory job does not establish live YouTube playback. Integration into the default executable still requires successful live music coverage and a combined application memory benchmark (issue #2).
+
+## Supported direct audio catalogs
+
+Veloce now provides a native manifest-backed provider in the regular executable. Supply your own authorized HTTPS audio URLs (WAV or AAC/M4A, HTTP 206 ranges supported). No browser, account credentials, proxy service, or extractor is required. Example `catalog.json`:
+
+```json
+{"version":1,"tracks":[{"id":"demo","title":"My recording","artist":"Me","url":"https://your-server.example/recording.m4a"}]}
+```
+
+```powershell
+.\\veloce.exe catalog-search catalog.json recording
+.\\veloce.exe play-catalog catalog.json demo
+.\\veloce.exe profile-catalog catalog.json demo
+```
+
+Optional `bitrate` (bits/sec) and `expires_at` (Unix seconds) are supported. Explicit expiry is checked 30 seconds early just before playback; update the manifest to obtain refreshed tickets from your authorized source. Signed URLs must be kept private: the app does not log them or copy them to a new cache. The user-supplied manifest itself may contain secrets. Limit: 512 KiB manifest, 128 records, 20 search results and 32 queued IDs. Catalog playback currently resolves sequentially (not gapless and not catalog prefetch). HTTPS is required outside loopback fixture tests.
+
+Provider contract: `src/providers/mod.rs`; direct manifest adapter: `src/providers/direct.rs`; experimental YouTube catalog/session/protocol/resolver isolated under `src/providers/youtube/`. The legacy RustyPipe and innertube-rs workflows are manual comparisons, not default player dependencies. The daily lean compatibility workflow runs after it is merged to the default branch. Its live verdict remains separate from deterministic build and memory tests. No supported YouTube native audio authorization has been established.

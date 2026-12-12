@@ -9,6 +9,9 @@ on:
       - 'ci/**'
       - '!ci/profile_catalog.py'
       - '!ci/test_profile_catalog.py'
+      - '!ci/profile_lean.py'
+      - '!ci/test_profile_lean.py'
+      - 'tests/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows.yml'
@@ -78,6 +81,9 @@ jobs:
       - name: Profile local and HTTPS playback
         timeout-minutes: 2
         run: python ci/profile.py target/release/veloce.exe
+      - name: Verify supported direct catalog and whole-player memory
+        timeout-minutes: 3
+        run: python ci/profile_direct.py target/release/veloce.exe
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

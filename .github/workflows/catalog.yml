@@ -1,16 +1,7 @@
 name: Catalog provider checks
 
 on:
-  pull_request:
-    paths:
-      - 'examples/catalog.rs'
-      - 'src/catalog_cache.rs'
-      - 'src/range.rs'
-      - 'ci/profile_catalog.py'
-      - 'ci/test_profile_catalog.py'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/catalog.yml'
+  # Historical RustyPipe diagnostics: manually run for comparison only.
   workflow_dispatch:
     inputs:
       live:
