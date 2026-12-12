@@ -1,7 +1,9 @@
 //! Strict resumable HTTP transport for explicitly authorized range sources.
 //! A complete block is validated before any bytes enter the decoder. No URL
 //! rewriting, authorization refresh, disk staging, or retry of denied requests.
-use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE,
+};
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +26,10 @@ impl Cancellation {
 
     fn check(&self) -> io::Result<()> {
         if self.0.load(Ordering::Acquire) {
-            Err(io::Error::new(io::ErrorKind::ConnectionAborted, "transport cancelled"))
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "transport cancelled",
+            ))
         } else {
             Ok(())
         }
@@ -38,11 +43,13 @@ impl Cancellation {
                 return Poll::Ready(Err(error));
             }
             if tick.as_mut().poll(cx).is_ready() {
-                tick.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(10));
+                tick.as_mut()
+                    .reset(tokio::time::Instant::now() + Duration::from_millis(10));
                 let _ = tick.as_mut().poll(cx);
             }
             future.as_mut().poll(cx)
-        }).await
+        })
+        .await
     }
 }
 
@@ -87,7 +94,9 @@ fn strong_etag(value: &reqwest::header::HeaderValue) -> bool {
         && bytes.len() <= 256
         && bytes[0] == b'"'
         && bytes[bytes.len() - 1] == b'"'
-        && bytes[1..bytes.len() - 1].iter().all(|&b| b == 0x21 || (0x23..=0x7e).contains(&b) || b >= 0x80)
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|&b| b == 0x21 || (0x23..=0x7e).contains(&b) || b >= 0x80)
 }
 
 impl ResumableReader {
@@ -101,7 +110,9 @@ impl ResumableReader {
             || url.password().is_some()
             || url.fragment().is_some()
         {
-            return Err(protocol("authorized HTTPS media or loopback fixture required"));
+            return Err(protocol(
+                "authorized HTTPS media or loopback fixture required",
+            ));
         }
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -111,12 +122,17 @@ impl ResumableReader {
         if local {
             builder = builder.no_proxy();
         }
-        let client = builder.build().map_err(|_| protocol("HTTP client initialization failed"))?;
+        let client = builder
+            .build()
+            .map_err(|_| protocol("HTTP client initialization failed"))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let mut reader = Self {
-            runtime, client, url, cancel,
+            runtime,
+            client,
+            url,
+            cancel,
             failure: Arc::default(),
             identity: None,
             offset: 0,
@@ -137,16 +153,22 @@ impl ResumableReader {
             self.metrics.requests += 1;
             let cancel = self.cancel.clone();
             let result = self.runtime.block_on(cancel.run(fetch_block(
-                &self.client, &self.url, self.offset, &mut self.identity,
-                self.pending.get_mut(), &mut self.metrics,
+                &self.client,
+                &self.url,
+                self.offset,
+                &mut self.identity,
+                self.pending.get_mut(),
+                &mut self.metrics,
             )));
             match result {
                 Ok(()) => {
                     self.pending.set_position(0);
                     return Ok(());
                 }
-                Err(error) if error.kind() == io::ErrorKind::TimedOut
-                    && attempt < RETRIES_PER_BLOCK && self.metrics.retries < TOTAL_RETRIES =>
+                Err(error)
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && attempt < RETRIES_PER_BLOCK
+                        && self.metrics.retries < TOTAL_RETRIES =>
                 {
                     self.metrics.retries += 1;
                     self.runtime.block_on(cancel.run(async {
@@ -170,8 +192,11 @@ async fn fetch_block(
     metrics: &mut Metrics,
 ) -> io::Result<()> {
     bytes.clear();
-    let end = start.saturating_add(BLOCK - 1).min(identity.as_ref().map_or(u64::MAX, |(total, _)| total - 1));
-    let mut request = client.get(url.clone())
+    let end = start
+        .saturating_add(BLOCK - 1)
+        .min(identity.as_ref().map_or(u64::MAX, |(total, _)| total - 1));
+    let mut request = client
+        .get(url.clone())
         .header(RANGE, format!("bytes={start}-{end}"))
         .header(ACCEPT_ENCODING, "identity");
     if let Some((_, tag)) = identity.as_ref() {
@@ -186,26 +211,46 @@ async fn fetch_block(
     })?;
     match response.status().as_u16() {
         206 => {}
-        401 | 403 => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "media authorization denied")),
-        429 => return Err(io::Error::new(io::ErrorKind::WouldBlock, "media rate limited")),
+        401 | 403 => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "media authorization denied",
+            ));
+        }
+        429 => {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "media rate limited",
+            ));
+        }
         500 | 502 | 503 | 504 => return Err(transient("temporary HTTP server error")),
         _ => return Err(protocol("expected HTTP 206")),
     }
     let headers = response.headers();
-    if headers.get(CONTENT_ENCODING).is_some_and(|value| value != "identity") {
+    if headers
+        .get(CONTENT_ENCODING)
+        .is_some_and(|value| value != "identity")
+    {
         return Err(protocol("encoded range response rejected"));
     }
-    let (actual_start, actual_end, total) = headers.get(CONTENT_RANGE)
+    let (actual_start, actual_end, total) = headers
+        .get(CONTENT_RANGE)
         .and_then(|v| parse_range(v.to_str().ok()?))
         .ok_or_else(|| protocol("missing or invalid Content-Range"))?;
-    if total == 0 || actual_start != start || actual_end < start || actual_end != end.min(total - 1) {
+    if total == 0 || actual_start != start || actual_end < start || actual_end != end.min(total - 1)
+    {
         return Err(protocol("range offset or length mismatch"));
     }
     let expected = actual_end - start + 1;
-    if headers.get(CONTENT_LENGTH).is_some_and(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(expected)) {
+    if headers
+        .get(CONTENT_LENGTH)
+        .is_some_and(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(expected))
+    {
         return Err(protocol("Content-Length disagrees with Content-Range"));
     }
-    let tag = headers.get(ETAG).filter(|tag| strong_etag(tag))
+    let tag = headers
+        .get(ETAG)
+        .filter(|tag| strong_etag(tag))
         .ok_or_else(|| protocol("strong ETag required for resumable transport"))?;
     if let Some((previous_total, previous_tag)) = identity.as_ref() {
         if *previous_total != total || previous_tag != tag {
@@ -272,7 +317,8 @@ impl Seek for ResumableReader {
             SeekFrom::Start(offset) => Some(offset),
             SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
             SeekFrom::End(delta) => length.checked_add_signed(delta),
-        }.ok_or_else(|| protocol("invalid seek offset"))?;
+        }
+        .ok_or_else(|| protocol("invalid seek offset"))?;
         if next != self.offset {
             self.pending.get_mut().clear();
             self.pending.set_position(0);
@@ -285,8 +331,8 @@ impl Seek for ResumableReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
     use std::io::Write;
+    use std::net::TcpListener;
     use std::thread;
     use std::time::Instant;
 

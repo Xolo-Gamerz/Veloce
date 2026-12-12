@@ -41,7 +41,10 @@ fn run() -> Result<()> {
         )?;
         if mode == "transport-probe" {
             let bytes = std::io::copy(&mut reader, &mut std::io::stdout().lock())?;
-            eprintln!("transport_complete bytes={bytes} metrics={:?}", reader.metrics());
+            eprintln!(
+                "transport_complete bytes={bytes} metrics={:?}",
+                reader.metrics()
+            );
         } else {
             let failure = reader.failure.clone();
             let result = process(reader, mode == "resilient-profile");
