@@ -48,3 +48,17 @@ The queue accepts **1–32 inputs**, opens exactly one upcoming media source on 
 
 **YouTube Music limitation:** The official YouTube API policies do not provide an unrestricted audio-only streaming API. Our optional RustyPipe diagnostic can resolve and decode a fixed video with the separate Botguard helper, but search-selected tracks still fail signature deciphering or CI access controls. The helper is not shipped in `veloce.exe`, and native, reliable YouTube Music playback has **not** been completed. Follow [issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) for supported provider options and the remaining blocker.
 
+
+## Lean native provider experiment
+
+The `lean-provider` feature builds a separate experimental example with one reusable blocking HTTP client and bounded JSON parsing (1 MiB API responses, 2 MiB bootstrap, 20 compact search results). It contains no RustyPipe, QuickJS, Botguard, Node.js, WebView or external downloader. The production `veloce.exe` remains unchanged. The rejected heavier `innertube-rs` benchmark now runs only by manual workflow dispatch.
+
+```sh
+cargo test --locked --release --features lean-provider --example lean_catalog
+cargo run --locked --release --features lean-provider --example lean_catalog -- search "Beethoven Moonlight Sonata"
+cargo run --locked --release --features lean-provider --example lean_catalog -- search-play "Beethoven Moonlight Sonata"
+```
+
+The anonymous private Music endpoint is **unsupported and experimental**. It accepts only provider-returned direct, non-DRM AAC HTTPS streams. Cipher-only formats, authentication requirements and HTTP 403/429 are explicit failures; there is no token generator or device-identity rotation. A missing public client-version field can optionally use an explicitly configured `VELOCE_MUSIC_CLIENT_VERSION`; the CI pin is taken from the prior reference library and is not a guarantee of compatibility. Do not distribute an audio-only YouTube integration without appropriate authorization.
+
+The dedicated [lean provider CI](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/lean-provider.yml) gates **40 MB peak RSS** and, on Windows, **65 MB peak commit** using OS-maintained high-water marks, and runs actual AAC fixture decoding and a denied-request test. It reports live metadata and live audio verdicts separately. A green fixture/memory job does not establish live YouTube playback. Integration into the default executable still requires successful live music coverage and a combined application memory benchmark (issue #2).
