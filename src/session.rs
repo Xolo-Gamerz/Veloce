@@ -34,7 +34,10 @@ impl Control {
         if state.action == Action::Quit {
             return false;
         }
-        *state = State { track, ..State::default() };
+        *state = State {
+            track,
+            ..State::default()
+        };
         true
     }
 
@@ -89,8 +92,10 @@ impl Control {
                 return;
             }
         }
-        println!("session_command={command} track={} paused={} action={:?}",
-                 state.track, state.paused, state.action);
+        println!(
+            "session_command={command} track={} paused={} action={:?}",
+            state.track, state.paused, state.action
+        );
         self.changed.notify_all();
     }
 
@@ -205,7 +210,13 @@ fn play_track(
         if samples.iter().any(|s| !s.is_finite()) {
             return Err("invalid PCM".into());
         }
-        sink.append(SamplesBuffer::new(channels, rate, samples));
+        {
+            let state = control.state.lock().unwrap();
+            if state.action != Action::Run {
+                return Ok(None);
+            }
+            sink.append(SamplesBuffer::new(channels, rate, samples));
+        }
         if count == 0 {
             println!("session_first_pcm=pass");
         }
@@ -238,7 +249,11 @@ fn play_track(
 }
 
 pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
-    let output = if headless { None } else { Some(OutputStreamBuilder::open_default_stream()?) };
+    let output = if headless {
+        None
+    } else {
+        Some(OutputStreamBuilder::open_default_stream()?)
+    };
     let device = output.as_ref().map(|stream| stream.mixer());
     let control = Arc::new(Control::default());
     let input_control = control.clone();
@@ -246,7 +261,11 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
     let resolver = YtDlpCliResolver::from_env();
     let mut completed = 0;
     let mut skipped = 0;
-    println!("session_ready tracks={} mode={}", ids.len(), if headless { "headless" } else { "device" });
+    println!(
+        "session_ready tracks={} mode={}",
+        ids.len(),
+        if headless { "headless" } else { "device" }
+    );
     for (index, id) in ids.iter().enumerate() {
         if !control.begin(index + 1) {
             break;
@@ -282,16 +301,27 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
             Action::Run => {
                 let duration = match transfer {
                     Some(result) => result?.0,
-                    None => return Err(result.err().unwrap_or_else(|| "session ended without transfer completion".into())),
+                    None => {
+                        return Err(result
+                            .err()
+                            .unwrap_or_else(|| "session ended without transfer completion".into()));
+                    }
                 };
                 let decoded = result?.ok_or("session ended without PCM")?;
                 crate::validate_duration(duration, decoded)?;
                 completed += 1;
-                println!("session_track_complete={} decoded_seconds={decoded:.3} wall_ms={}", index + 1, started.elapsed().as_millis());
+                println!(
+                    "session_track_complete={} decoded_seconds={decoded:.3} wall_ms={}",
+                    index + 1,
+                    started.elapsed().as_millis()
+                );
             }
         }
     }
-    println!("session_finished completed={completed} skipped={skipped} quit={}", control.action() == Action::Quit);
+    println!(
+        "session_finished completed={completed} skipped={skipped} quit={}",
+        control.action() == Action::Quit
+    );
     Ok(())
 }
 

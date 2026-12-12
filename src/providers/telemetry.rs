@@ -228,12 +228,20 @@ impl Monitor {
             let start = Instant::now();
             let mut summary = Summary::default();
             loop {
-                summary.record(sample(&job), flag.load(Ordering::Acquire), start.elapsed().as_millis());
+                summary.record(
+                    sample(&job),
+                    flag.load(Ordering::Acquire),
+                    start.elapsed().as_millis(),
+                );
                 if rx.recv_timeout(INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
                     break;
                 }
             }
-            summary.record(sample(&job), flag.load(Ordering::Acquire), start.elapsed().as_millis());
+            summary.record(
+                sample(&job),
+                flag.load(Ordering::Acquire),
+                start.elapsed().as_millis(),
+            );
             summary.report(start.elapsed().as_secs_f64());
         });
         Self {
@@ -272,9 +280,36 @@ mod tests {
     #[test]
     fn post_exit_excludes_live_and_incomplete_samples() {
         let mut summary = Summary::default();
-        summary.record(Sample { player_ws: 20, child_ws: 100, complete: true, ..Sample::default() }, true, 10);
-        summary.record(Sample { player_ws: 999, tree_empty: true, ..Sample::default() }, true, 20);
-        summary.record(Sample { player_ws: 15, player_private: 5, complete: true, tree_empty: true, ..Sample::default() }, true, 30);
+        summary.record(
+            Sample {
+                player_ws: 20,
+                child_ws: 100,
+                complete: true,
+                ..Sample::default()
+            },
+            true,
+            10,
+        );
+        summary.record(
+            Sample {
+                player_ws: 999,
+                tree_empty: true,
+                ..Sample::default()
+            },
+            true,
+            20,
+        );
+        summary.record(
+            Sample {
+                player_ws: 15,
+                player_private: 5,
+                complete: true,
+                tree_empty: true,
+                ..Sample::default()
+            },
+            true,
+            30,
+        );
         assert_eq!(summary.post_exit_samples, 1);
         assert_eq!(summary.post_exit_sum_ws, 15);
         assert_eq!(summary.post_exit_sum_private, 5);
