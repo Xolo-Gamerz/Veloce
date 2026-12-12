@@ -1,0 +1,72 @@
+name: Lean native provider checks
+
+on:
+  pull_request:
+    paths:
+      - 'src/lean_provider.rs'
+      - 'src/range.rs'
+      - 'src/range_tests.rs'
+      - 'examples/lean_catalog.rs'
+      - 'ci/profile_lean.py'
+      - 'ci/test_profile_lean.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/lean-provider.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-provider-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lean:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lean-provider
+          cache-on-failure: true
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Verify exact peak memory gate
+        run: python -m unittest discover -s ci -p 'test_profile_lean.py'
+      - name: Native provider unit and transport tests
+        run: cargo test --locked --release --features lean-provider --example lean_catalog
+      - name: Build only the lean provider experiment
+        run: cargo build --locked --release --features lean-provider --example lean_catalog
+      - name: Verify no heavy extractor in activated dependency tree
+        shell: bash
+        run: |
+          cargo tree --locked --features lean-provider --edges normal > lean-dependencies.txt
+          if grep -Ei 'rustypipe|innertube-rs|rquickjs|boa_engine|botguard' lean-dependencies.txt; then
+            echo "::error::Unexpected extractor runtime in lean-provider"
+            exit 1
+          fi
+      - name: Windows exact RSS, commit and live verdict
+        if: runner.os == 'Windows'
+        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe --live
+      - name: Linux exact peak RSS and live verdict
+        if: runner.os == 'Linux'
+        run: python ci/profile_lean.py target/release/examples/lean_catalog --live
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: lean-dependencies-${{ runner.os }}
+          path: lean-dependencies.txt
+          if-no-files-found: ignore
+          retention-days: 7
