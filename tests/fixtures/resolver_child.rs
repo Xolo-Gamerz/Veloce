@@ -40,6 +40,21 @@ fn main() {
             eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
             std::process::exit(1);
         }
+        if id == "FFFFFFFFFFF" {
+            eprintln!("ERROR: Content too short: private-fixture");
+            std::process::exit(1);
+        }
+        if id == "GGGGGGGGGGG" {
+            eprintln!("ERROR: Read timed out: private-fixture");
+            std::process::exit(1);
+        }
+        if id == "HHHHHHHHHHH" {
+            eprintln!("ERROR: unexpected private-fixture");
+            std::process::exit(7);
+        }
+        if id == "IIIIIIIIIII" {
+            return;
+        }
         out.write_all(&bytes[split..]).unwrap();
         out.flush().unwrap();
         return;

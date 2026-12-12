@@ -307,6 +307,12 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool, bench: bool) -> 
             monitor.finish();
             timing.report(started, profile);
         }
+        if bench || result.is_err() {
+            reader.report();
+        }
+        if let Ok(decoded) = &result {
+            println!("decoded_audio_seconds={decoded:.3}");
+        }
         if probe && result.is_ok() {
             drop(reader);
             drop(pipe);
@@ -328,7 +334,6 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool, bench: bool) -> 
         let decoded = result?;
         println!("resolver_peak_commit={peak}");
         println!("expected_audio_seconds={duration:.3}");
-        println!("decoded_audio_seconds={decoded:.3}");
         validate_duration(duration, decoded)?;
         println!("youtube_full_track=pass");
         println!("youtube_track={}", index + 1);
@@ -422,6 +427,9 @@ struct PlaybackTiming {
     first_decoded: Option<std::time::Instant>,
     first_submitted: Option<std::time::Instant>,
     max_decode_ms: u128,
+    terminal_decode_ms: u128,
+    decoded_samples: u64,
+    decoded_seconds: f64,
     starvation_events: u64,
     max_queued_blocks: usize,
 }
@@ -435,6 +443,9 @@ impl PlaybackTiming {
                 "first_decoded_ms": self.first_decoded.map(|t| t.duration_since(start).as_millis()),
                 "first_submitted_ms": self.first_submitted.map(|t| t.duration_since(start).as_millis()),
                 "max_decode_block_ms": self.max_decode_ms,
+                "terminal_decode_ms": self.terminal_decode_ms,
+                "decoded_samples": self.decoded_samples,
+                "decoded_seconds": self.decoded_seconds,
                 "starvation_proxy_events": self.starvation_events,
                 "max_pcm_queued_blocks": self.max_queued_blocks,
                 "mode": if headless { "paced-mixer" } else { "device-sink" },
@@ -487,6 +498,9 @@ fn render_source_measured(
         let decode_start = Instant::now();
         let samples: Vec<_> = source.by_ref().take(samples_per_block).collect();
         if samples.is_empty() {
+            if let Some(stats) = timing.as_deref_mut() {
+                stats.terminal_decode_ms = decode_start.elapsed().as_millis();
+            }
             break;
         }
         let len = samples.len();
@@ -515,6 +529,10 @@ fn render_source_measured(
             stats.max_queued_blocks = stats.max_queued_blocks.max(sink.len());
         }
         count += len as u64;
+        if let Some(stats) = timing.as_deref_mut() {
+            stats.decoded_samples = count;
+            stats.decoded_seconds = count as f64 / (f64::from(rate) * f64::from(channels));
+        }
         if profile {
             for _ in 0..len {
                 let sample = rendered.next().ok_or("mixer stopped early")?;

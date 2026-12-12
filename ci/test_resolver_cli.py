@@ -172,7 +172,27 @@ def main():
                 or timing["max_pcm_queued_blocks"] > 4
                 or timing["first_decoded_ms"] > timing["first_submitted_ms"]):
             raise RuntimeError(f"invalid realtime benchmark metrics: {result.stdout}")
-        print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass")
+        # Unlike fast decoding, paced playback must surface partial producer
+        # failures and preserve the decoded duration even on a nonzero exit.
+        for track, reason in [
+            ("FFFFFFFFFFF", "ResolverTransferIncomplete"),
+            ("GGGGGGGGGGG", "ResolverTransferTimeout"),
+            ("HHHHHHHHHHH", "ResolverExited(7)"),
+            ("IIIIIIIIIII", "decoded duration differs"),
+        ]:
+            bad = subprocess.run([binary, "yt-bench-headless", track],
+                                 env=bench_env, capture_output=True, text=True, timeout=25)
+            if (bad.returncode == 0 or reason not in bad.stderr
+                    or "youtube_full_track=pass" in bad.stdout
+                    or "private-fixture" in bad.stderr
+                    or "decoded_audio_seconds=" not in bad.stdout
+                    or "pipe_bytes_consumed=" not in bad.stdout):
+                raise RuntimeError(f"paced partial failure was misreported: {bad}")
+            report = json.loads(next(line.split("=", 1)[1] for line in bad.stdout.splitlines()
+                                     if line.startswith("bench_playback=")))
+            if not 0 < report["decoded_seconds"] < duration:
+                raise RuntimeError(f"missing partial duration: {bad.stdout}")
+        print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass partial_failure=pass")
     print("incremental_pipe_fixture=PASS early_pcm=pass full_decode=pass denial=pass cancellation=pass")
     print("staged_transfer_fixture=PASS decode=pass denial=pass missing=pass duration=pass cleanup=pass")
     print("external_resolver_fixture=PASS valid_ticket=pass denial=pass unsafe_url=pass output_cap=pass invalid_id=pass missing_binary=pass")

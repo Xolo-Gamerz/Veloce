@@ -314,6 +314,17 @@ impl PipeAudioReader {
     pub fn producer_eof(&self) -> bool {
         self.eof.load(Ordering::Acquire)
     }
+
+    pub fn report(&self) {
+        if let Ok(state) = self.state.lock() {
+            println!(
+                "pipe_bytes_consumed={} pipe_producer_eof={} pipe_read_failure={:?}",
+                state.position,
+                self.producer_eof(),
+                state.failure
+            );
+        }
+    }
 }
 
 impl Read for PipeAudioReader {
@@ -402,7 +413,16 @@ impl PipeAudio {
     pub fn finish(&mut self) -> Result<(f64, usize)> {
         // Check the actual end of transfer, including any trailing container
         // bytes the decoder did not consume. A partial decode is not success.
-        io::copy(&mut self.reader, &mut io::sink()).map_err(|_| ProviderError::ResolverFailed)?;
+        let drain_result = io::copy(&mut self.reader, &mut io::sink());
+        if let Err(error) = drain_result {
+            let kind = error.kind();
+            eprintln!("pipe_failure_stage=read kind={kind:?}");
+            return Err(if kind == io::ErrorKind::TimedOut {
+                ProviderError::MediaPipeIdleTimeout
+            } else {
+                ProviderError::MediaPipeReadFailed
+            });
+        }
         let start = Instant::now();
         let status = loop {
             match self.child.try_wait() {
@@ -429,7 +449,14 @@ impl PipeAudio {
             return Err(ProviderError::ResolverOutputTooLarge);
         }
         if !status.success() {
-            return Err(child_error(&stderr));
+            let code = status.code().unwrap_or(-1);
+            eprintln!("pipe_failure_stage=child_exit code={code}");
+            let reason = child_error(&stderr);
+            return Err(if reason == ProviderError::ResolverFailed {
+                ProviderError::ResolverExited(code)
+            } else {
+                reason
+            });
         }
         let text = std::str::from_utf8(&stderr).map_err(|_| ProviderError::InvalidResponse)?;
         let mut metadata = text.lines().filter_map(|line| line.strip_prefix(PIPE_META));
@@ -579,6 +606,22 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         ProviderError::HttpForbidden
     } else if reason.contains("requested format is not available") {
         ProviderError::NoDirectAudio
+    } else if reason.contains("timed out") || reason.contains("timeout") {
+        ProviderError::ResolverTransferTimeout
+    } else if reason.contains("content too short")
+        || reason.contains("incomplete read")
+        || reason.contains("incompleteread")
+        || reason.contains("downloaded bytes")
+        || reason.contains("incomplete download")
+    {
+        ProviderError::ResolverTransferIncomplete
+    } else if reason.contains("connection reset")
+        || reason.contains("connection aborted")
+        || reason.contains("remote end closed")
+        || reason.contains("connection was forcibly closed")
+        || reason.contains("broken pipe")
+    {
+        ProviderError::ResolverConnectionLost
     } else {
         ProviderError::ResolverFailed
     }
@@ -786,6 +829,28 @@ mod tests {
                 .ensure_fresh(),
             Err(ProviderError::ExpiredTicket)
         );
+    }
+
+    #[test]
+    fn classifies_transfer_failures_without_exposing_details() {
+        for (message, expected) in [
+            (
+                "ERROR: read operation timed out https://private.invalid",
+                ProviderError::ResolverTransferTimeout,
+            ),
+            (
+                "ERROR: Content too short (expected 100 bytes)",
+                ProviderError::ResolverTransferIncomplete,
+            ),
+            (
+                "ERROR: Connection reset by peer",
+                ProviderError::ResolverConnectionLost,
+            ),
+            ("ERROR: HTTP Error 403: Forbidden", ProviderError::HttpForbidden),
+            ("ERROR: unknown failure", ProviderError::ResolverFailed),
+        ] {
+            assert_eq!(child_error(message.as_bytes()), expected);
+        }
     }
 
     #[test]
