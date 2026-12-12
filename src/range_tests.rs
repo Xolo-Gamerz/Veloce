@@ -101,3 +101,44 @@ fn rejects_short_body() {
     assert!(RangeReader::open(&url).is_err());
     server.join().unwrap();
 }
+
+#[test]
+fn large_public_audio_block_remains_bounded() {
+    let (url, server) = fixture(
+        &["206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nabcde"],
+        &["bytes=0-1048575"],
+    );
+    let mut reader = RangeReader::open_with_block(&url, 1024 * 1024).unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abcde");
+    server.join().unwrap();
+    assert!(RangeReader::open_with_block(&url, 1024 * 1024 + 1).is_err());
+}
+
+#[test]
+fn retries_one_temporary_server_error() {
+    let (url, server) = fixture(
+        &[
+            "503 Service Unavailable\r\nContent-Length: 0\r\n\r\n",
+            "206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nabcde",
+        ],
+        &["bytes=0-65535", "bytes=0-65535"],
+    );
+    let mut reader = RangeReader::open(&url).unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abcde");
+    server.join().unwrap();
+}
+
+#[test]
+fn does_not_retry_rate_limiting() {
+    let (url, server) = fixture(
+        &["429 Too Many Requests\r\nContent-Length: 0\r\n\r\n"],
+        &["bytes=0-65535"],
+    );
+    let error = RangeReader::open(&url).err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    server.join().unwrap();
+}

@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const BLOCK: u64 = 64 * 1024;
+const MAX_BLOCK: u64 = 1024 * 1024;
 
 pub struct RangeReader {
     // Rodio's sample iterator can turn a read error into end-of-stream.
@@ -12,13 +13,23 @@ pub struct RangeReader {
     client: Client,
     url: reqwest::Url,
     offset: u64,
+    block: u64,
     length: Option<u64>,
     pending: std::io::Cursor<Vec<u8>>,
 }
 
 impl RangeReader {
     pub fn open(url: &str) -> io::Result<Self> {
-        let url = reqwest::Url::parse(url).map_err(io::Error::other)?;
+        Self::open_with_block(url, BLOCK)
+    }
+
+    /// Larger blocks reduce round trips for publicly hosted lossless recordings.
+    /// The maximum allocation remains bounded at one MiB plus one byte.
+    pub fn open_with_block(url: &str, block: u64) -> io::Result<Self> {
+        if !(BLOCK..=MAX_BLOCK).contains(&block) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid range block size"));
+        }
+        let url = reqwest::Url::parse(url).map_err(|_| io::Error::other("invalid media URL"))?;
         // Permit unencrypted HTTP only for local development fixtures.
         if url.scheme() != "https"
             && !(url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
@@ -43,6 +54,7 @@ impl RangeReader {
             client,
             url,
             offset: 0,
+            block,
             length: None,
             pending: std::io::Cursor::new(Vec::new()),
         };
@@ -51,9 +63,24 @@ impl RangeReader {
     }
 
     fn fetch(&mut self) -> io::Result<()> {
+        match self.fetch_once() {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(200));
+                self.fetch_once()
+            }
+            result => result,
+        }
+    }
+
+    fn fetch_once(&mut self) -> io::Result<()> {
         let start = self.offset;
         let end = start
-            .saturating_add(BLOCK - 1)
+            .saturating_add(self.block - 1)
             .min(self.length.unwrap_or(u64::MAX) - 1);
         let response = self
             .client
@@ -61,11 +88,32 @@ impl RangeReader {
             .header(RANGE, format!("bytes={start}-{end}"))
             .header(ACCEPT_ENCODING, "identity")
             .send()
-            .map_err(io::Error::other)?;
+            .map_err(|error| {
+                let kind = if error.is_timeout() {
+                    io::ErrorKind::TimedOut
+                } else if error.is_connect() {
+                    io::ErrorKind::ConnectionAborted
+                } else {
+                    io::ErrorKind::Other
+                };
+                io::Error::new(kind, "media request failed")
+            })?;
         if response.status() == reqwest::StatusCode::FORBIDDEN {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "media HTTP 403 Forbidden: the signed URL may be expired or the provider requires authentication",
+            ));
+        }
+        if response.status().as_u16() == 429 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "media HTTP 429: rate limited; stop playback",
+            ));
+        }
+        if matches!(response.status().as_u16(), 500 | 502 | 503 | 504) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                format!("temporary media HTTP {}", response.status()),
             ));
         }
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -85,12 +133,17 @@ impl RangeReader {
             || actual_end < start
             || self.length.is_some_and(|length| length != total)
         {
-            return Err(io::Error::other("unexpected Content-Range"));
+            return Err(io::Error::other(format!(
+                "unexpected Content-Range: requested {start}-{end}, got {actual_start}-{actual_end}/{total}"
+            )));
         }
         let expected = actual_end - start + 1;
         let mut bytes = std::mem::take(self.pending.get_mut());
         bytes.clear();
-        response.take(expected + 1).read_to_end(&mut bytes)?;
+        response
+            .take(expected + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| io::Error::other("media range body read failed"))?;
         if bytes.len() as u64 != expected {
             return Err(io::Error::other("range body length mismatch"));
         }
@@ -114,6 +167,7 @@ impl Read for RangeReader {
         if self.pending.position() as usize >= self.pending.get_ref().len() {
             self.fetch().inspect_err(|err| {
                 let _ = self.failure.set(err.kind());
+                eprintln!("media_range_failure offset={} detail={err}", self.offset);
             })?;
         }
         let read = self.pending.read(buffer)?;

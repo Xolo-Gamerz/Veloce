@@ -59,7 +59,12 @@ fn run() -> Result<()> {
         for (index, id) in ids.iter().enumerate() {
             let id = id.to_str().ok_or("invalid track ID")?;
             let ticket = provider.resolve(id)?;
-            let reader = range::RangeReader::open(&ticket.url).map_err(|error| {
+            let reader = if mode.starts_with("music-") {
+                range::RangeReader::open_with_block(&ticket.url, 1024 * 1024)
+            } else {
+                range::RangeReader::open(&ticket.url)
+            }
+            .map_err(|error| {
                 std::io::Error::new(error.kind(), "could not open authorized catalog audio")
             })?;
             let failure = reader.failure.clone();
