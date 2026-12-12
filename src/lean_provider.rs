@@ -28,6 +28,7 @@ pub enum ProviderError {
     Upstream(u16),
     OversizedResponse,
     InvalidResponse,
+    BootstrapMissing,
     NoDirectAudio,
 }
 
@@ -79,12 +80,13 @@ impl LeanProvider {
             let response = self
                 .client
                 .get(HOME)
+                .header("Accept", "text/html")
                 .send()
                 .map_err(|_| ProviderError::Network)?;
             check_status(response.status().as_u16())?;
             let bytes = read_bounded(response, MAX_BOOTSTRAP)?;
             let page = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
-            self.version = Some(find_client_version(page).ok_or(ProviderError::InvalidResponse)?);
+            self.version = Some(find_client_version(page).ok_or(ProviderError::BootstrapMissing)?);
         }
         self.version
             .as_deref()
@@ -96,7 +98,7 @@ impl LeanProvider {
         body["context"] = json!({
             "client": {
                 "clientName": "WEB_REMIX",
-                "clientVersion": version,
+                "clientVersion": version.as_str(),
                 "hl": "en"
             }
         });
@@ -104,6 +106,9 @@ impl LeanProvider {
             .client
             .post(format!("{HOME}youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("Content-Type", "application/json")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", version.as_str())
+            .header("Origin", "https://music.youtube.com")
             .body(body.to_string())
             .send()
             .map_err(|_| ProviderError::Network)?;
@@ -156,17 +161,24 @@ fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
 }
 
 fn find_client_version(page: &str) -> Option<String> {
-    let (_, tail) = page.split_once("\"INNERTUBE_CLIENT_VERSION\"")?;
-    let tail = tail.trim_start().strip_prefix(':')?.trim_start();
-    let tail = tail.strip_prefix('"')?;
-    let (version, _) = tail.split_once('"')?;
-    if version.is_empty()
-        || version.len() > 64
-        || !version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-    {
-        return None;
-    }
-    Some(version.to_owned())
+    [
+        "\"INNERTUBE_CONTEXT_CLIENT_VERSION\"",
+        "\"INNERTUBE_CLIENT_VERSION\"",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        let (_, tail) = page.split_once(key)?;
+        let tail = tail.trim_start().strip_prefix(':')?.trim_start();
+        let tail = tail.strip_prefix('"')?;
+        let (version, _) = tail.split_once('"')?;
+        if version.is_empty()
+            || version.len() > 64
+            || !version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        {
+            return None;
+        }
+        Some(version.to_owned())
+    })
 }
 
 fn valid_id(value: &str) -> bool {
@@ -341,6 +353,11 @@ mod tests {
         assert_eq!(
             find_client_version(r#"{"INNERTUBE_CLIENT_VERSION":"1.20261211.01.00"}"#).as_deref(),
             Some("1.20261211.01.00")
+        );
+        assert_eq!(
+            find_client_version(r#"{"INNERTUBE_CONTEXT_CLIENT_VERSION":"1.20261212.01.00"}"#)
+                .as_deref(),
+            Some("1.20261212.01.00")
         );
         assert!(find_client_version(r#"{"INNERTUBE_CLIENT_VERSION":"bad"}"#).is_none());
         assert_eq!(
