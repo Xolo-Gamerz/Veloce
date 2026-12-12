@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(feature = "lean-provider")]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
@@ -64,7 +64,7 @@ fn run() -> Result<()> {
         );
     }
     #[cfg(windows)]
-    if let Some(mode @ ("yt-resolve" | "yt-play" | "yt-profile")) =
+    if let Some(mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-fetch-play" | "yt-fetch-profile")) =
         command.as_deref().and_then(OsStr::to_str)
     {
         let ids: Vec<_> = args
@@ -73,6 +73,9 @@ fn run() -> Result<()> {
             .collect::<std::result::Result<_, _>>()?;
         if ids.is_empty() || ids.len() > 32 || (mode == "yt-resolve" && ids.len() != 1) {
             return Err("resolver requires 1-32 videos (one for yt-resolve)".into());
+        }
+        if matches!(mode, "yt-fetch-play" | "yt-fetch-profile") {
+            return run_youtube_staged(&ids, mode == "yt-fetch-profile");
         }
         return run_youtube(&ids, mode);
     }
@@ -237,6 +240,31 @@ fn run_youtube(ids: &[String], mode: &str) -> Result<()> {
             windows::memory()?;
         }
         result?;
+        println!("youtube_full_track=pass");
+        println!("youtube_track={}", index + 1);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_youtube_staged(ids: &[String], profile: bool) -> Result<()> {
+    let resolver = veloce::providers::external::YtDlpCliResolver::from_env();
+    for (index, id) in ids.iter().enumerate() {
+        let started = std::time::Instant::now();
+        let audio = resolver.stage_authorized_audio(id)?;
+        println!("transport=download-first");
+        println!("transfer_ms={}", started.elapsed().as_millis());
+        println!("transfer_peak_commit={}", audio.peak_commit);
+        println!("staged_bytes={}", audio.bytes);
+        println!("expected_audio_seconds={:.3}", audio.duration_secs);
+        let result = process_with_duration(audio.open()?, profile, Some(audio.duration_secs));
+        let cleanup = audio.cleanup();
+        if profile {
+            windows::memory()?;
+        }
+        result?;
+        cleanup?;
+        println!("temporary_audio=removed");
         println!("youtube_full_track=pass");
         println!("youtube_track={}", index + 1);
     }

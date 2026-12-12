@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def main():
@@ -42,6 +43,33 @@ def main():
     run("DDDDDDDDDDD", 1, "ResolverOutputTooLarge")
     run("not-an-id", 1, "InvalidInput")
     run("AAAAAAAAAAA", 1, "ResolverMissing", helper.with_name("missing-resolver.exe"))
+    # Exercise the real Rust AAC decoder with a staged file from a fake child.
+    aac = Path("tests/fixtures/tone.m4a").resolve()
+    baseline = subprocess.run([binary, "profile", aac], capture_output=True,
+                              text=True, check=True, timeout=20)
+    rate, channels, samples = map(int, re.search(
+        r"rate=(\d+) channels=(\d+) samples=(\d+)", baseline.stdout).groups())
+    with tempfile.TemporaryDirectory() as root:
+        staged_env = dict(env, TEMP=root, TMP=root, VELOCE_TEST_AAC=str(aac),
+                          VELOCE_TEST_AAC_DURATION=str(samples / (rate * channels)))
+        for track, expected, error in [
+            ("AAAAAAAAAAA", 0, None),
+            ("BBBBBBBBBBB", 1, "HttpForbidden"),
+            ("CCCCCCCCCCC", 1, "MediaStagingFailed"),
+            ("EEEEEEEEEEE", 1, "decoded duration differs"),
+        ]:
+            result = subprocess.run([binary, "yt-fetch-profile", track], env=staged_env,
+                                    capture_output=True, text=True, timeout=30)
+            if result.returncode != expected or (error and error not in result.stderr):
+                raise RuntimeError(f"staged transfer unexpected result: {result}")
+            if ("youtube_full_track=pass" in result.stdout) != (expected == 0):
+                raise RuntimeError("invalid full-track marker")
+            if expected == 0 and (f"samples={samples}" not in result.stdout or
+                                  "temporary_audio=removed" not in result.stdout):
+                raise RuntimeError("staged AAC mismatch or cleanup failure")
+            if "private-fixture" in result.stderr or list(Path(root).iterdir()):
+                raise RuntimeError("staged transfer leaked private data or temp files")
+    print("staged_transfer_fixture=PASS decode=pass denial=pass missing=pass duration=pass cleanup=pass")
     print("external_resolver_fixture=PASS valid_ticket=pass denial=pass unsafe_url=pass output_cap=pass invalid_id=pass missing_binary=pass")
 
 

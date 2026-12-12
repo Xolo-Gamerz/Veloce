@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -21,6 +22,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 const TEMPLATE: &str = r#"{"url":%(url)j,"format_id":%(format_id)j,"protocol":%(protocol)j,"ext":%(ext)j,"acodec":%(acodec)j,"vcodec":%(vcodec)j,"http_headers":%(http_headers)j,"duration":%(duration)j}"#;
 
 pub struct YtDlpCliResolver {
@@ -47,6 +50,112 @@ impl YtDlpCliResolver {
             last_peak_commit: None,
             last_duration_secs: None,
         }
+    }
+}
+
+/// A single authorized downloaded recording, deleted on ordinary return/error.
+pub struct StagedAudio {
+    directory: PathBuf,
+    pub duration_secs: f64,
+    pub peak_commit: usize,
+    pub bytes: u64,
+}
+
+impl StagedAudio {
+    fn create() -> Result<Self> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ProviderError::MediaStagingFailed)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "veloce-audio-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).map_err(|_| ProviderError::MediaStagingFailed)?;
+        Ok(Self {
+            directory,
+            duration_secs: 0.0,
+            peak_commit: 0,
+            bytes: 0,
+        })
+    }
+
+    pub fn open(&self) -> io::Result<std::fs::File> {
+        std::fs::File::open(self.directory.join("audio.m4a"))
+    }
+
+    pub fn cleanup(self) -> Result<()> {
+        std::fs::remove_dir_all(&self.directory).map_err(|_| ProviderError::MediaStagingFailed)
+    }
+}
+
+impl Drop for StagedAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn staged_size(path: &Path) -> Result<u64> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| ProviderError::MediaStagingFailed)?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_MEDIA_BYTES {
+        return Err(ProviderError::MediaStagingFailed);
+    }
+    Ok(metadata.len())
+}
+
+impl YtDlpCliResolver {
+    /// Explicit download-first mode for media the user has permission to download.
+    /// Not a fallback from a denied direct URL. Uses normal upstream transfer.
+    pub fn stage_authorized_audio(&self, id: &str) -> Result<StagedAudio> {
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ProviderError::InvalidInput);
+        }
+        let mut audio = StagedAudio::create()?;
+        let mut command = Command::new(&self.program);
+        command.args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-remote-components",
+            "--no-cache-dir",
+            "--no-playlist",
+            "--no-progress",
+            "--no-simulate",
+            "--retries",
+            "0",
+            "--fragment-retries",
+            "0",
+            "--extractor-retries",
+            "0",
+            "--fixup",
+            "never",
+            "--max-filesize",
+            "64M",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ]);
+        command.arg(&self.quickjs);
+        command.arg("--paths").arg(&audio.directory);
+        command.args([
+            "-f",
+            "140",
+            "-o",
+            "audio.m4a",
+            "--print",
+            r#"after_move:{"format_id":%(format_id)j,"ext":%(ext)j,"acodec":%(acodec)j,"vcodec":%(vcodec)j,"duration":%(duration)j}"#,
+            "--",
+        ]);
+        command.arg(format!("https://music.youtube.com/watch?v={id}"));
+        let output = execute(command, TRANSFER_TIMEOUT)?;
+        let value: Value =
+            serde_json::from_slice(&output.stdout).map_err(|_| ProviderError::InvalidResponse)?;
+        audio.duration_secs = validate_audio_metadata(&value)?;
+        audio.bytes = staged_size(&audio.directory.join("audio.m4a"))?;
+        audio.peak_commit = output.peak_commit;
+        Ok(audio)
     }
 }
 
@@ -86,16 +195,27 @@ impl StreamResolver for YtDlpCliResolver {
     }
 }
 
-fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
+fn validate_audio_metadata(value: &Value) -> Result<f64> {
     if value["format_id"].as_str() != Some("140")
         || value["ext"].as_str() != Some("m4a")
-        || value["protocol"].as_str() != Some("https")
         || value["vcodec"].as_str() != Some("none")
         || !value["acodec"]
             .as_str()
             .is_some_and(|s| s.starts_with("mp4a"))
     {
+        return Err(ProviderError::NoDirectAudio);
+    }
+    let duration = value["duration"]
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0)
+        .ok_or(ProviderError::InvalidResponse)?;
+    Ok(duration)
+}
+
+fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
+    let duration = validate_audio_metadata(&value)?;
+    if value["protocol"].as_str() != Some("https") {
         return Err(ProviderError::NoDirectAudio);
     }
     let raw = value["url"]
@@ -156,10 +276,6 @@ fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
     } else if !value["http_headers"].is_null() {
         return Err(ProviderError::UnsupportedHeaders);
     }
-    let duration = value["duration"]
-        .as_f64()
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0)
-        .ok_or(ProviderError::InvalidResponse)?;
     Ok((
         StreamTicket {
             url: url.to_string(),

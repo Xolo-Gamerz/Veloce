@@ -44,6 +44,7 @@ pub enum ProviderError {
     ResolverOutputTooLarge,
     ResolverProcessControl,
     UnsupportedHeaders,
+    MediaStagingFailed,
 }
 
 impl std::fmt::Display for ProviderError {
