@@ -9,7 +9,8 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -286,6 +287,288 @@ fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
     ))
 }
 
+// Eight queued 32 KiB chunks, plus one chunk each at the reader and producer.
+// The OS pipe and decoder have their own bounded buffers. No media file.
+const PIPE_CHUNK: usize = 32 * 1024;
+const PIPE_SLOTS: usize = 8;
+const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const PIPE_META: &str = "VELOCE_META=";
+
+struct PipeState {
+    incoming: mpsc::Receiver<io::Result<Vec<u8>>>,
+    current: io::Cursor<Vec<u8>>,
+    position: u64,
+    failure: Option<io::ErrorKind>,
+}
+
+#[derive(Clone)]
+pub struct PipeAudioReader {
+    state: Arc<Mutex<PipeState>>,
+    eof: Arc<AtomicBool>,
+}
+
+impl PipeAudioReader {
+    pub fn producer_eof(&self) -> bool {
+        self.eof.load(Ordering::Acquire)
+    }
+}
+
+impl Read for PipeAudioReader {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("audio pipe poisoned"))?;
+        if let Some(kind) = state.failure {
+            return Err(io::Error::new(kind, "audio pipe already failed"));
+        }
+        if state.current.position() as usize == state.current.get_ref().len() {
+            match state.incoming.recv_timeout(PIPE_IDLE_TIMEOUT) {
+                Ok(Ok(chunk)) => state.current = io::Cursor::new(chunk),
+                Ok(Err(error)) => {
+                    state.failure = Some(error.kind());
+                    return Err(error);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) if self.producer_eof() => return Ok(0),
+                Err(error) => {
+                    let kind = match error {
+                        mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
+                        mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
+                    };
+                    state.failure = Some(kind);
+                    return Err(io::Error::new(kind, "audio producer stopped responding"));
+                }
+            }
+        }
+        let count = state.current.read(output)?;
+        state.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl io::Seek for PipeAudioReader {
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("audio pipe poisoned"))?;
+        // Position queries and no-op seeks are fine. No backward seeking or
+        // unbounded replay cache. Symphonia handles its own lookback buffer.
+        if matches!(position, io::SeekFrom::Current(0))
+            || matches!(position, io::SeekFrom::Start(offset) if offset == state.position)
+        {
+            Ok(state.position)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "audio pipe is not seekable",
+            ))
+        }
+    }
+}
+
+pub struct PipeAudio {
+    child: Child,
+    job: Option<Job>,
+    reader: PipeAudioReader,
+    stderr: mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
+    _flight: std::sync::MutexGuard<'static, ()>,
+}
+
+impl PipeAudio {
+    pub fn reader(&self) -> PipeAudioReader {
+        self.reader.clone()
+    }
+
+    pub fn finish(&mut self) -> Result<(f64, usize)> {
+        // Check the actual end of transfer, including any trailing container
+        // bytes the decoder did not consume. A partial decode is not success.
+        io::copy(&mut self.reader, &mut io::sink()).map_err(|_| ProviderError::ResolverFailed)?;
+        let start = Instant::now();
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if start.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => return Err(ProviderError::ResolverTimeout),
+                Err(_) => return Err(ProviderError::ResolverProcessControl),
+            }
+        };
+        let peak = self
+            .job
+            .as_ref()
+            .ok_or(ProviderError::ResolverProcessControl)?
+            .peak_commit()?;
+        drop(self.job.take());
+        let (stderr, oversized) = self
+            .stderr
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| ProviderError::ResolverProcessControl)?
+            .map_err(|_| ProviderError::ResolverFailed)?;
+        if oversized {
+            return Err(ProviderError::ResolverOutputTooLarge);
+        }
+        if !status.success() {
+            return Err(child_error(&stderr));
+        }
+        let text = std::str::from_utf8(&stderr).map_err(|_| ProviderError::InvalidResponse)?;
+        let mut metadata = text.lines().filter_map(|line| line.strip_prefix(PIPE_META));
+        let value: Value = serde_json::from_str(
+            metadata.next().ok_or(ProviderError::InvalidResponse)?,
+        )
+        .map_err(|_| ProviderError::InvalidResponse)?;
+        if metadata.next().is_some() {
+            return Err(ProviderError::InvalidResponse);
+        }
+        Ok((validate_audio_metadata(&value)?, peak))
+    }
+}
+
+impl Drop for PipeAudio {
+    fn drop(&mut self) {
+        // Closing the job terminates the producer and descendants, including
+        // when the reader is blocked on backpressure or playback is cancelled.
+        drop(self.job.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl YtDlpCliResolver {
+    /// Explicit incremental transfer of authorized media via the ordinary
+    /// upstream downloader. No signed URL rewriting or denial fallback.
+    pub fn stream_authorized_audio(&self, id: &str) -> Result<PipeAudio> {
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ProviderError::InvalidInput);
+        }
+        let flight = SINGLE_FLIGHT
+            .lock()
+            .map_err(|_| ProviderError::ResolverProcessControl)?;
+        let job = Job::new()?;
+        let mut command = Command::new(&self.program);
+        command.args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-remote-components",
+            "--no-cache-dir",
+            "--no-playlist",
+            "--no-progress",
+            "--no-simulate",
+            "--no-part",
+            "--retries",
+            "0",
+            "--fragment-retries",
+            "0",
+            "--extractor-retries",
+            "0",
+            "--socket-timeout",
+            "15",
+            "--fixup",
+            "never",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ]);
+        command.arg(&self.quickjs);
+        command.args([
+            "-f",
+            "140[protocol=https]",
+            "-o",
+            "-",
+            "--print",
+            r#"before_dl:VELOCE_META={"format_id":%(format_id)j,"ext":%(ext)j,"acodec":%(acodec)j,"vcodec":%(vcodec)j,"duration":%(duration)j}"#,
+            "--",
+        ]);
+        command.arg(format!("https://music.youtube.com/watch?v={id}"));
+        let mut child = command
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    ProviderError::ResolverMissing
+                } else {
+                    ProviderError::ResolverFailed
+                }
+            })?;
+        if let Err(error) = job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, rx) = mpsc::sync_channel(PIPE_SLOTS);
+        let (err_tx, err_rx) = mpsc::sync_channel(1);
+        let eof = Arc::new(AtomicBool::new(false));
+        let producer_eof = eof.clone();
+        std::thread::spawn(move || {
+            loop {
+                let mut bytes = vec![0; PIPE_CHUNK];
+                match stdout.read(&mut bytes) {
+                    Ok(0) => {
+                        producer_eof.store(true, Ordering::Release);
+                        break;
+                    }
+                    Ok(count) => {
+                        bytes.truncate(count);
+                        if tx.send(Ok(bytes)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            let _ = err_tx.send(drain(stderr));
+        });
+        Ok(PipeAudio {
+            child,
+            job: Some(job),
+            reader: PipeAudioReader {
+                state: Arc::new(Mutex::new(PipeState {
+                    incoming: rx,
+                    current: io::Cursor::new(Vec::new()),
+                    position: 0,
+                    failure: None,
+                })),
+                eof,
+            },
+            stderr: err_rx,
+            _flight: flight,
+        })
+    }
+}
+
+fn child_error(stderr: &[u8]) -> ProviderError {
+    // Never print child stderr: it may contain signed URLs or sensitive data.
+    let reason = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if reason.contains("not a bot") || reason.contains("bot verification") {
+        ProviderError::BotVerificationRequired
+    } else if reason.contains("429") {
+        ProviderError::RateLimited
+    } else if reason.contains("403") {
+        ProviderError::HttpForbidden
+    } else if reason.contains("requested format is not available") {
+        ProviderError::NoDirectAudio
+    } else {
+        ProviderError::ResolverFailed
+    }
+}
+
 struct Output {
     stdout: Vec<u8>,
     peak_commit: usize,
@@ -433,21 +716,7 @@ fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
         return Err(ProviderError::ResolverOutputTooLarge);
     }
     if !status.success() {
-        // Never print child stderr: it may contain signed URLs or other sensitive data.
-        let reason = String::from_utf8_lossy(&stderr.0).to_ascii_lowercase();
-        if reason.contains("not a bot") || reason.contains("bot verification") {
-            return Err(ProviderError::BotVerificationRequired);
-        }
-        if reason.contains("429") {
-            return Err(ProviderError::RateLimited);
-        }
-        if reason.contains("403") {
-            return Err(ProviderError::HttpForbidden);
-        }
-        if reason.contains("requested format is not available") {
-            return Err(ProviderError::NoDirectAudio);
-        }
-        return Err(ProviderError::ResolverFailed);
+        return Err(child_error(&stderr.0));
     }
     Ok(Output {
         stdout: stdout.0,

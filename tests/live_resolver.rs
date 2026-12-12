@@ -16,6 +16,8 @@ fn external_youtube_audio() {
     let output = String::from_utf8(result.stdout).unwrap();
     assert!(output.contains("youtube_track=1"));
     assert!(output.contains("youtube_full_track=pass"));
+    assert!(output.contains("transport=incremental-pipe"));
+    assert!(output.contains("first_pcm_before_pipe_eof=true"));
     assert!(output.contains("samples=") && output.contains("resolver_peak_commit="));
     let sample_line = output
         .lines()

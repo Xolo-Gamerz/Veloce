@@ -4,9 +4,46 @@ fn main() {
     assert!(args.iter().any(|arg| arg == "--ignore-config"));
     assert!(args.iter().any(|arg| arg == "--no-plugin-dirs"));
     assert!(args.iter().any(|arg| arg == "--no-js-runtimes"));
-    assert!(args.windows(2).any(|pair| pair[0] == "-f" && pair[1] == "140"));
+    let pipe = args.windows(2).any(|pair| pair[0] == "-o" && pair[1] == "-");
+    assert!(args.windows(2).any(|pair| pair[0] == "-f" &&
+        pair[1] == if pipe { "140[protocol=https]" } else { "140" }));
     assert!(args.windows(2).any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs")));
     let id = args.last().unwrap().rsplit('=').next().unwrap();
+    if pipe {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        assert!(args.iter().any(|arg| arg == "--no-simulate"));
+        assert!(args.iter().any(|arg| arg == "--no-part"));
+        assert!(!args.iter().any(|arg| arg == "--paths"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
+        if id == "BBBBBBBBBBB" {
+            eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+            std::process::exit(1);
+        }
+        let duration = std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap();
+        eprintln!(r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+        let bytes = std::fs::read(std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap()).unwrap();
+        let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
+        std::fs::write(gate.with_extension("pid"), std::process::id().to_string()).unwrap();
+        let mut out = std::io::stdout().lock();
+        let split = bytes.len() / 2;
+        out.write_all(&bytes[..split]).unwrap();
+        out.flush().unwrap();
+        let start = Instant::now();
+        while !gate.exists() {
+            if start.elapsed() > Duration::from_secs(12) {
+                std::process::exit(2);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if id == "EEEEEEEEEEE" {
+            eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+            std::process::exit(1);
+        }
+        out.write_all(&bytes[split..]).unwrap();
+        out.flush().unwrap();
+        return;
+    }
     if args.iter().any(|arg| arg == "--no-simulate") {
         assert!(!args.iter().any(|arg| arg == "--simulate"));
         assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
