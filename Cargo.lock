@@ -2301,6 +2301,7 @@ dependencies = [
  "reqwest",
  "rodio",
  "rustypipe",
+ "serde_json",
  "tokio",
  "windows-sys 0.61.2",
 ]
