@@ -43,10 +43,7 @@ fn run() -> Result<()> {
     {
         let query = args.next().ok_or("missing query")?;
         let selection = args.next().ok_or("missing result number (1-20)")?;
-        let selection: usize = selection
-            .to_str()
-            .ok_or("invalid result number")?
-            .parse()?;
+        let selection: usize = selection.to_str().ok_or("invalid result number")?.parse()?;
         if args.next().is_some() || !(1..=20).contains(&selection) {
             return Err("expected a query and result number (1-20)".into());
         }
