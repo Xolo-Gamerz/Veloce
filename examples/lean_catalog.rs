@@ -130,8 +130,57 @@ fn run() -> Result<(), String> {
     }
 }
 
+// Read OS-maintained high-water marks, not just 25 ms sampled RSS.
+// That also captures short-lived allocations during parsing and decoding.
+#[cfg(windows)]
+fn report_memory() -> Result<(), String> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = std::mem::size_of_val(&counters) as u32;
+    counters.cb = size;
+    // SAFETY: the pointer refers to a writable buffer of the declared size.
+    let ok =
+        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) };
+    if ok == 0 {
+        return Err("Windows memory counters unavailable".into());
+    }
+    println!(
+        "peak_rss_bytes={} peak_commit_bytes={}",
+        counters.PeakWorkingSetSize, counters.PeakPagefileUsage
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn report_memory() -> Result<(), String> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|_| "Linux memory counters unavailable")?;
+    let peak = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|line| line.split_whitespace().next())
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .ok_or("invalid Linux VmHWM")?;
+    println!("peak_rss_bytes={}", peak * 1024);
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn report_memory() -> Result<(), String> {
+    Err("OS memory counters not implemented".into())
+}
+
 fn main() -> std::process::ExitCode {
-    match run() {
+    let result = run();
+    if let Err(error) = report_memory() {
+        eprintln!("memory_unverified={error}");
+        return std::process::ExitCode::from(87);
+    }
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("lean_provider=unverified reason={error}");
