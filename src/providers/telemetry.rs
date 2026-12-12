@@ -54,6 +54,7 @@ struct Sample {
     player_cpu: u64,
     child_cpu: u64,
     complete: bool,
+    tree_empty: bool,
 }
 
 fn sample(job: &OwnedHandle) -> Sample {
@@ -124,6 +125,7 @@ fn sample(job: &OwnedHandle) -> Sample {
             unsafe { CloseHandle(process) };
         }
     }
+    result.tree_empty = complete && list.count == 0 && accounting.ActiveProcesses == 0;
     result.complete = complete;
     result
 }
@@ -141,10 +143,15 @@ struct Summary {
     first_cpu: Option<u64>,
     last_cpu: u64,
     child_cpu: u64,
+    post_exit_samples: u64,
+    post_exit_sum_ws: u64,
+    post_exit_max_ws: u64,
+    post_exit_sum_private: u64,
+    first_empty_ms: Option<u128>,
 }
 
 impl Summary {
-    fn record(&mut self, s: Sample, playing: bool) {
+    fn record(&mut self, s: Sample, playing: bool, elapsed_ms: u128) {
         self.samples += 1;
         if !s.complete {
             self.incomplete += 1;
@@ -163,6 +170,13 @@ impl Summary {
         if playing {
             self.playback_samples += 1;
             self.sum_playback_ws += total;
+            if s.tree_empty {
+                self.first_empty_ms.get_or_insert(elapsed_ms);
+                self.post_exit_samples += 1;
+                self.post_exit_sum_ws += s.player_ws;
+                self.post_exit_max_ws = self.post_exit_max_ws.max(s.player_ws);
+                self.post_exit_sum_private += s.player_private;
+            }
         }
     }
 
@@ -189,6 +203,11 @@ impl Summary {
                 "player_cpu_one_core_percent": 100.0 * player_cpu / wall.max(0.001),
                 "resolver_cpu_one_core_percent": 100.0 * child_cpu / wall.max(0.001),
                 "sample_window_seconds": wall,
+                "resolver_tree_empty_first_sample_ms": self.first_empty_ms,
+                "post_resolver_exit_playback_samples": self.post_exit_samples,
+                "post_resolver_exit_mean_player_ws": self.post_exit_sum_ws.checked_div(self.post_exit_samples),
+                "post_resolver_exit_peak_player_ws": (self.post_exit_samples != 0).then_some(self.post_exit_max_ws),
+                "post_resolver_exit_mean_player_private": self.post_exit_sum_private.checked_div(self.post_exit_samples),
             })
         );
     }
@@ -209,12 +228,12 @@ impl Monitor {
             let start = Instant::now();
             let mut summary = Summary::default();
             loop {
-                summary.record(sample(&job), flag.load(Ordering::Acquire));
+                summary.record(sample(&job), flag.load(Ordering::Acquire), start.elapsed().as_millis());
                 if rx.recv_timeout(INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
                     break;
                 }
             }
-            summary.record(sample(&job), flag.load(Ordering::Acquire));
+            summary.record(sample(&job), flag.load(Ordering::Acquire), start.elapsed().as_millis());
             summary.report(start.elapsed().as_secs_f64());
         });
         Self {
@@ -251,6 +270,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn post_exit_excludes_live_and_incomplete_samples() {
+        let mut summary = Summary::default();
+        summary.record(Sample { player_ws: 20, child_ws: 100, complete: true, ..Sample::default() }, true, 10);
+        summary.record(Sample { player_ws: 999, tree_empty: true, ..Sample::default() }, true, 20);
+        summary.record(Sample { player_ws: 15, player_private: 5, complete: true, tree_empty: true, ..Sample::default() }, true, 30);
+        assert_eq!(summary.post_exit_samples, 1);
+        assert_eq!(summary.post_exit_sum_ws, 15);
+        assert_eq!(summary.post_exit_sum_private, 5);
+        assert_eq!(summary.first_empty_ms, Some(30));
+    }
+
+    #[test]
     fn simultaneous_peak_is_not_sum_of_separate_peaks() {
         let mut summary = Summary::default();
         for (player, child) in [(20, 10), (10, 30)] {
@@ -262,6 +293,7 @@ mod tests {
                     ..Sample::default()
                 },
                 true,
+                0,
             );
         }
         summary.record(
@@ -270,6 +302,7 @@ mod tests {
                 ..Sample::default()
             },
             true,
+            0,
         );
         assert_eq!(summary.max_total_ws, 40);
         assert_eq!(summary.max_player_ws + summary.max_child_ws, 50);

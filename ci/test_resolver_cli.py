@@ -9,6 +9,7 @@ import threading
 import ctypes
 import json
 import time
+import queue
 
 
 def main():
@@ -214,6 +215,78 @@ def main():
                              capture_output=True, text=True, timeout=5)
         if bad.returncode == 0 or "InvalidBufferCapacity" not in bad.stderr:
             raise RuntimeError("invalid buffer budget accepted")
+        long_media = root / "long.m4a"
+        long_media.write_bytes(fragmented_aac(aac.read_bytes(), fragment_count=3))
+        long_base = subprocess.run([binary, "profile", long_media], capture_output=True,
+                                   text=True, check=True, timeout=20)
+        long_rate, long_channels, long_samples = map(int, re.search(
+            r"rate=(\d+) channels=(\d+) samples=(\d+)", long_base.stdout).groups())
+        long_duration = long_samples / (long_rate * long_channels)
+        session_env = dict(bench_env, VELOCE_TEST_PIPE_AAC_LONG=str(long_media),
+                           VELOCE_TEST_PIPE_DURATION_LONG=str(long_duration))
+        # Natural sequential completion on different-length recordings, with
+        # resolver lifetime and one persistent session (headless output).
+        soak = subprocess.run([binary, "yt-session-headless", "AAAAAAAAAAA", "KKKKKKKKKKK",
+                               "AAAAAAAAAAA"], env=session_env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=40)
+        if (soak.returncode or "session_finished completed=3 skipped=0 quit=false" not in soak.stdout
+                or soak.stdout.count("session_track_complete=") != 3):
+            raise RuntimeError(f"sequential session failed: {soak}")
+        # Post-exit metrics are checked on the short fixture that fits the
+        # 2 MiB default; the producer exits while the mixer is still paced.
+        if (resources["post_resolver_exit_playback_samples"] < 1
+                or resources["post_resolver_exit_mean_player_ws"] is None):
+            raise RuntimeError(f"post-resolver metrics missing: {resources}")
+
+        def interactive(ids, env):
+            proc = subprocess.Popen([binary, "yt-session-headless", *ids], env=env,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, bufsize=1)
+            messages = queue.Queue()
+            def pump():
+                for line in proc.stdout:
+                    messages.put(line.strip())
+                messages.put(None)
+            threading.Thread(target=pump, daemon=True).start()
+            def expect(prefix):
+                deadline = time.monotonic() + 10
+                while True:
+                    line = messages.get(timeout=max(0.01, deadline - time.monotonic()))
+                    if line is None:
+                        raise RuntimeError(f"session ended before {prefix}: {proc.stderr.read()}")
+                    if line.startswith(prefix):
+                        return line
+                    if time.monotonic() > deadline:
+                        raise RuntimeError(f"session missing {prefix}")
+            def send(command):
+                proc.stdin.write(command + "\n")
+                proc.stdin.flush()
+            return proc, expect, send
+
+        proc, expect, send = interactive(["AAAAAAAAAAA", "KKKKKKKKKKK", "AAAAAAAAAAA"], session_env)
+        try:
+            expect("session_track_open=1")
+            expect("session_first_pcm=pass")
+            send("pause")
+            assert "paused=true" in expect("session_command=pause")
+            time.sleep(0.3)
+            send("status")
+            assert "paused=true" in expect("session_command=status")
+            send("resume")
+            assert "paused=false" in expect("session_command=resume")
+            send("skip")
+            expect("session_track_skipped=1")
+            expect("session_track_open=2")
+            expect("session_first_pcm=pass")
+            send("quit")
+            expect("session_track_cancelled=2")
+            expect("session_finished completed=0 skipped=1 quit=true")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")
         print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass partial_failure=pass")
     print("incremental_pipe_fixture=PASS early_pcm=pass full_decode=pass denial=pass cancellation=pass")

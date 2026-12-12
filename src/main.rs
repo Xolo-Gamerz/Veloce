@@ -1,5 +1,7 @@
 mod queue;
 mod range;
+#[cfg(windows)]
+mod session;
 #[cfg(any(windows, test))]
 mod youtube_input;
 
@@ -23,7 +25,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-bench <authorized-video-id-or-url>\n       veloce yt-bench-headless <authorized-video-id-or-url>\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(feature = "lean-provider")]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
@@ -60,7 +62,7 @@ fn run() -> Result<()> {
     if let Some(
         mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-direct-play" | "yt-direct-profile"
         | "yt-stream-probe" | "yt-fetch-play" | "yt-fetch-profile" | "yt-bench"
-        | "yt-bench-headless"),
+        | "yt-bench-headless" | "yt-session" | "yt-session-headless"),
     ) = command.as_deref().and_then(OsStr::to_str)
     {
         let ids: Vec<_> = args
@@ -69,12 +71,12 @@ fn run() -> Result<()> {
             .collect::<std::result::Result<_, _>>()?;
         if ids.is_empty()
             || ids.len() > 32
-            || (matches!(
-                mode,
-                "yt-resolve" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless"
-            ) && ids.len() != 1)
+            || (matches!(mode, "yt-resolve" | "yt-stream-probe") && ids.len() != 1)
         {
             return Err("resolver requires 1-32 videos (one for yt-resolve)".into());
+        }
+        if matches!(mode, "yt-session" | "yt-session-headless") {
+            return session::run(&ids, mode == "yt-session-headless");
         }
         if matches!(mode, "yt-fetch-play" | "yt-fetch-profile") {
             return run_youtube_staged(&ids, mode == "yt-fetch-profile");

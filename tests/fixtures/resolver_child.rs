@@ -20,9 +20,20 @@ fn main() {
             eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
             std::process::exit(1);
         }
-        let duration = std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap();
+        let duration = if id == "KKKKKKKKKKK" {
+            std::env::var("VELOCE_TEST_PIPE_DURATION_LONG")
+                .unwrap_or_else(|_| std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap())
+        } else {
+            std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
+        };
         eprintln!(r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
-        let bytes = std::fs::read(std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap()).unwrap();
+        let fixture = if id == "KKKKKKKKKKK" {
+            std::env::var_os("VELOCE_TEST_PIPE_AAC_LONG")
+                .unwrap_or_else(|| std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap())
+        } else {
+            std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap()
+        };
+        let bytes = std::fs::read(fixture).unwrap();
         let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
         std::fs::write(gate.with_extension("pid"), std::process::id().to_string()).unwrap();
         let mut out = std::io::stdout().lock();

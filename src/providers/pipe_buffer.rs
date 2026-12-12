@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub(super) const CHUNK: usize = 32 * 1024;
-const DEFAULT_KIB: usize = 256;
+const DEFAULT_KIB: usize = 2048;
 const MAX_KIB: usize = 2048;
 const IDLE: Duration = Duration::from_secs(20);
 
@@ -119,7 +119,7 @@ impl PipeAudioReader {
         self.shared.readable.notify_all();
     }
 
-    pub(super) fn cancel(&self) {
+    pub fn cancel(&self) {
         self.shared.state.lock().unwrap().cancelled = true;
         self.shared.readable.notify_all();
         self.shared.writable.notify_all();
@@ -167,7 +167,7 @@ impl Read for PipeAudioReader {
             }
             if state.cancelled {
                 return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
+                    io::ErrorKind::ConnectionAborted,
                     "audio pipe cancelled",
                 ));
             }
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn validates_buffer_budgets() {
-        assert_eq!(capacity(None), Some(256 * 1024));
+        assert_eq!(capacity(None), Some(2048 * 1024));
         assert_eq!(capacity(Some("1024")), Some(1024 * 1024));
         assert_eq!(capacity(Some("2048")), Some(2048 * 1024));
         for bad in ["0", "33", "2049", "no", "-1"] {
@@ -278,6 +278,18 @@ mod tests {
         }
         reader.cancel();
         assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn cancellation_interrupts_waiting_reader_without_retryable_interrupted() {
+        let mut reader = PipeAudioReader::new(32);
+        let cancel = reader.clone();
+        let worker = std::thread::spawn(move || {
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap_err().kind()
+        });
+        cancel.cancel();
+        assert_eq!(worker.join().unwrap(), io::ErrorKind::ConnectionAborted);
     }
 
     #[test]
