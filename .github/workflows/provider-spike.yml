@@ -1,10 +1,8 @@
 name: Experimental native provider benchmark
 
+# Retained for reproducible comparison only. This candidate failed adoption.
+# Do not compile QuickJS and its dependency graph on every player PR.
 on:
-  pull_request:
-    paths:
-      - 'spikes/innertube/**'
-      - '.github/workflows/provider-spike.yml'
   workflow_dispatch:
 
 permissions:
@@ -123,6 +121,7 @@ jobs:
           INIT: ${{ steps.init.outcome }}
           FIXED: ${{ steps.fixed.outcome }}
           SEARCH: ${{ steps.search.outcome }}
+          LITE: ${{ steps.lite.outcome }}
         run: |
           "### Experimental innertube-rs: Windows verdict" | Out-File -Append $env:GITHUB_STEP_SUMMARY
           "Init=$env:INIT, fixed=$env:FIXED, music-search=$env:SEARCH, lite-search=$env:LITE; live playback must pass separately." | Out-File -Append $env:GITHUB_STEP_SUMMARY
