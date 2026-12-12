@@ -3,10 +3,10 @@
 #[path = "../src/range.rs"]
 mod range;
 
-use veloce::providers::youtube::LeanProvider;
-use veloce::providers::{MusicProvider, ProviderError};
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
+use veloce::providers::youtube::LeanProvider;
+use veloce::providers::{MusicProvider, ProviderError};
 
 fn verify(url: &str, require_mid_file: bool) -> Result<(), String> {
     use rodio::{Decoder, Source};

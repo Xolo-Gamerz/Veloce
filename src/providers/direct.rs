@@ -51,7 +51,9 @@ impl DirectProvider {
         let mut entries: Vec<Entry> = Vec::with_capacity(records.len());
         for record in records {
             let id = field(record, "id", 64)?;
-            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            if !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 || entries.iter().any(|entry| entry.track.id == id)
             {
                 return Err(ProviderError::InvalidResponse);
@@ -178,7 +180,10 @@ mod tests {
         assert_eq!(provider.search("PIANO").unwrap().len(), 20);
         assert_eq!(provider.search("missing").unwrap().len(), 0);
         assert!(provider.search("").is_err());
-        assert!(matches!(provider.resolve("unknown"), Err(ProviderError::UnknownTrack)));
+        assert!(matches!(
+            provider.resolve("unknown"),
+            Err(ProviderError::UnknownTrack)
+        ));
     }
 
     #[test]
@@ -186,8 +191,14 @@ mod tests {
         let mut item = record("tone");
         item["expires_at"] = json!(1031);
         let provider = load(vec![item]).unwrap();
-        assert_eq!(provider.resolve_at("tone", 1000).unwrap().expires_at, Some(1031));
-        assert!(matches!(provider.resolve_at("tone", 1001), Err(ProviderError::ExpiredTicket)));
+        assert_eq!(
+            provider.resolve_at("tone", 1000).unwrap().expires_at,
+            Some(1031)
+        );
+        assert!(matches!(
+            provider.resolve_at("tone", 1001),
+            Err(ProviderError::ExpiredTicket)
+        ));
     }
 
     #[test]
@@ -198,7 +209,12 @@ mod tests {
             DirectProvider::from_reader(vec![b' '; MAX_MANIFEST as usize + 1].as_slice()),
             Err(ProviderError::OversizedResponse)
         ));
-        for url in ["http://example.org/x", "file:///etc/passwd", "https://u:p@example.org/x", "https://example.org/x#fragment"] {
+        for url in [
+            "http://example.org/x",
+            "file:///etc/passwd",
+            "https://u:p@example.org/x",
+            "https://example.org/x#fragment",
+        ] {
             let mut item = record("tone");
             item["url"] = json!(url);
             assert!(load(vec![item]).is_err());

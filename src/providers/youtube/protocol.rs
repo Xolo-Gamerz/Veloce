@@ -23,7 +23,10 @@ fn transient(error: ProviderError) -> bool {
     )
 }
 
-pub(super) fn retry_once<T>(mut attempt: impl FnMut() -> Result<T>, pause: impl FnOnce()) -> Result<T> {
+pub(super) fn retry_once<T>(
+    mut attempt: impl FnMut() -> Result<T>,
+    pause: impl FnOnce(),
+) -> Result<T> {
     match attempt() {
         Err(error) if transient(error) => {
             pause();

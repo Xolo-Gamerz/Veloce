@@ -1,6 +1,6 @@
-use super::*;
 use super::protocol::{check_status, find_client_version, read_bounded, retry_once};
 use super::resolver::check_playability;
+use super::*;
 use serde_json::{Value, json};
 use std::io;
 
