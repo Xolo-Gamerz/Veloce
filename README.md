@@ -80,3 +80,17 @@ Veloce now provides a native manifest-backed provider in the regular executable.
 Optional `bitrate` (bits/sec) and `expires_at` (Unix seconds) are supported. Explicit expiry is checked 30 seconds early just before playback; update the manifest to obtain refreshed tickets from your authorized source. Signed URLs must be kept private: the app does not log them or copy them to a new cache. The user-supplied manifest itself may contain secrets. Limit: 512 KiB manifest, 128 records, 20 search results and 32 queued IDs. Catalog playback currently resolves sequentially (not gapless and not catalog prefetch). HTTPS is required outside loopback fixture tests.
 
 Provider contract: `src/providers/mod.rs`; direct manifest adapter: `src/providers/direct.rs`; experimental YouTube catalog/session/protocol/resolver isolated under `src/providers/youtube/`. The legacy RustyPipe and innertube-rs workflows are manual comparisons, not default player dependencies. The daily lean compatibility workflow runs after it is merged to the default branch. Its live verdict remains separate from deterministic build and memory tests. No supported YouTube native audio authorization has been established.
+
+## Built-in open music starter catalog
+
+No manifest setup or account required:
+
+```powershell
+.\veloce.exe music-search piano
+.\veloce.exe music-search Bach
+.\veloce.exe music-play piano
+.\veloce.exe music-play bitpop bach24
+.\veloce.exe music-profile piano
+```
+
+Three CC0 recordings from Wikimedia Commons, with source and author metadata in [assets/open-music.json](assets/open-music.json). The original WAV recordings are streamed over HTTPS in bounded ranges; no files are bundled into the executable. The catalog is intentionally small and does not include arbitrary YouTube songs or mainstream commercial music. The remote provider can be unavailable; live recording acceptance runs separately from offline fixture tests. See #6; #2 remains open for supported YouTube authorization.

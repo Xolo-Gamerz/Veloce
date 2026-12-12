@@ -21,14 +21,20 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]";
     let command = args.next();
-    if let Some(mode @ ("catalog-search" | "play-catalog" | "profile-catalog")) =
-        command.as_deref().and_then(OsStr::to_str)
+    if let Some(
+        mode @ ("catalog-search" | "play-catalog" | "profile-catalog" | "music-search"
+        | "music-play" | "music-profile"),
+    ) = command.as_deref().and_then(OsStr::to_str)
     {
-        let manifest = args.next().ok_or("missing catalog manifest path")?;
-        let mut provider = DirectProvider::open(manifest)?;
-        if mode == "catalog-search" {
+        let mut provider = if mode.starts_with("music-") {
+            DirectProvider::from_reader(include_bytes!("../assets/open-music.json").as_slice())?
+        } else {
+            let manifest = args.next().ok_or("missing catalog manifest path")?;
+            DirectProvider::open(manifest)?
+        };
+        if matches!(mode, "catalog-search" | "music-search") {
             let query = args.next().ok_or("missing catalog query")?;
             let query = query.to_str().ok_or("query must be Unicode")?;
             if args.next().is_some() {
@@ -43,7 +49,7 @@ fn run() -> Result<()> {
         if ids.is_empty() || ids.len() > 32 {
             return Err("catalog playback requires 1-32 track IDs".into());
         }
-        let profile = mode == "profile-catalog";
+        let profile = matches!(mode, "profile-catalog" | "music-profile");
         #[cfg(windows)]
         if profile {
             windows::sqlite_probe()?;

@@ -12,6 +12,7 @@ on:
       - '!ci/profile_lean.py'
       - '!ci/test_profile_lean.py'
       - 'tests/**'
+      - 'assets/open-music.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/windows.yml'
@@ -96,6 +97,21 @@ jobs:
           path: target/release/veloce.exe
           if-no-files-found: error
           retention-days: 14
+
+  live_music:
+    name: Live openly licensed music (separate acceptance gate)
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+      - name: Decode a complete real recording via built-in catalog
+        run: python ci/profile_open_music.py ./veloce.exe
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

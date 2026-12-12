@@ -6,7 +6,8 @@ Changes are made via PRs; only checked items with supporting evidence are comple
 | Stage | Scope | Progress | Tracking |
 | --- | --- | --- | --- |
 | M1 | WAV/AAC decoder, native byte-range transport, Windows CI, memory profiling | Core implemented; provider and device checks open | [PR #1](https://github.com/Xolo-Gamerz/Veloce/pull/1) |
-| M1 blocker | YouTube music search/stream + HTTP 403 | **Partial:** fixed-video HTTPS + PCM live verified; search-selected tracks still fail | [Issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) |
+| M1 playable music | Built-in open music catalog | Implementation in PR; live acceptance required | [Issue #6](https://github.com/Xolo-Gamerz/Veloce/issues/6) |
+| Separate provider blocker | YouTube music search/stream + HTTP 403 | **Partial:** fixed-video HTTPS + PCM live verified; search-selected tracks still fail | [Issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) |
 | M1 blocker | Physical WASAPI output | **Unverified:** headless tests do not prove speaker output | [Issue #3](https://github.com/Xolo-Gamerz/Veloce/issues/3) |
 | M2 | GPU-accelerated native Rust UI (no WebView) | Not started | [Issue #4](https://github.com/Xolo-Gamerz/Veloce/issues/4) |
 
@@ -23,3 +24,10 @@ Changes are made via PRs; only checked items with supporting evidence are comple
 Pure compiled native Rust on Windows 10/11 x64; no bundled Electron, Tauri, WebView, Python interpreter, browser simulation, or arbitrary background service. Preserve small peak working set and build times, and publish a downloadable x64 executable on successful CI.
 
 Current CI links: [Windows](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/windows.yml) and [Catalog diagnostics](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/catalog.yml).
+
+## Immediate P0
+
+- #6: real licensed recordings through the normal Windows executable, complete non-silent decode and under 90 MB whole-process peak RSS/commit.
+- #2: YouTube-specific authorized playback remains unresolved; not equivalent to open-music coverage.
+- #3: physical audio endpoint evidence remains required; headless decode is not speaker verification.
+- #4: native UI after core playback acceptance.

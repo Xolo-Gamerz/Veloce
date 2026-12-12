@@ -26,6 +26,7 @@ impl RangeReader {
             return Err(io::Error::other("remote media requires HTTPS"));
         }
         let mut builder = Client::builder()
+            .user_agent("Veloce/0.1 (https://github.com/Xolo-Gamerz/Veloce)")
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none());
         if matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
