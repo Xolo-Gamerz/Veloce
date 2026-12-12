@@ -15,6 +15,7 @@ def main():
     binary = Path(sys.argv[1]).resolve()
     helper = Path(sys.argv[2]).resolve()
     env = dict(os.environ, VELOCE_YT_DLP=str(helper))
+    env.pop('VELOCE_PIPE_KIB', None)
 
     def run(track, expected, error=None, program=None):
         selected = dict(env)
@@ -192,6 +193,28 @@ def main():
                                      if line.startswith("bench_playback=")))
             if not 0 < report["decoded_seconds"] < duration:
                 raise RuntimeError(f"missing partial duration: {bad.stdout}")
+        # The same complete AAC recording, three buffer settings. Small
+        # test cap forces backpressure without a minutes-long paced CI run.
+        for kib in (32, 1024, 2048):
+            sized_env = dict(bench_env, VELOCE_PIPE_KIB=str(kib))
+            paced = subprocess.run([binary, "yt-bench-headless", "AAAAAAAAAAA"],
+                                   env=sized_env, capture_output=True, text=True, timeout=25)
+            if paced.returncode or "youtube_full_track=pass" not in paced.stdout:
+                raise RuntimeError(f"buffer setting {kib} failed: {paced}")
+            transport = json.loads(next(line.split("=", 1)[1] for line in paced.stdout.splitlines()
+                                        if line.startswith("bench_transport=")))
+            if (transport["queue_capacity_bytes"] != kib * 1024
+                    or transport["queue_high_water_bytes"] > kib * 1024
+                    or transport["producer_stdout_bytes"] != media.stat().st_size
+                    or transport["consumer_bytes"] != media.stat().st_size
+                    or not transport["producer_eof"]):
+                raise RuntimeError(f"invalid bounded-buffer metrics: {transport}")
+        bad = subprocess.run([binary, "yt-bench-headless", "AAAAAAAAAAA"],
+                             env=dict(bench_env, VELOCE_PIPE_KIB="99999"),
+                             capture_output=True, text=True, timeout=5)
+        if bad.returncode == 0 or "InvalidBufferCapacity" not in bad.stderr:
+            raise RuntimeError("invalid buffer budget accepted")
+        print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")
         print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass partial_failure=pass")
     print("incremental_pipe_fixture=PASS early_pcm=pass full_decode=pass denial=pass cancellation=pass")
     print("staged_transfer_fixture=PASS decode=pass denial=pass missing=pass duration=pass cleanup=pass")

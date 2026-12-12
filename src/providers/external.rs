@@ -9,8 +9,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -22,6 +21,9 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[path = "telemetry.rs"]
 mod telemetry;
+#[path = "pipe_buffer.rs"]
+mod pipe_buffer;
+pub use pipe_buffer::PipeAudioReader;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
@@ -290,99 +292,7 @@ fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
     ))
 }
 
-// Eight queued 32 KiB chunks, plus one chunk each at the reader and producer.
-// The OS pipe and decoder have their own bounded buffers. No media file.
-const PIPE_CHUNK: usize = 32 * 1024;
-const PIPE_SLOTS: usize = 8;
-const PIPE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const PIPE_META: &str = "VELOCE_META=";
-
-struct PipeState {
-    incoming: mpsc::Receiver<io::Result<Vec<u8>>>,
-    current: io::Cursor<Vec<u8>>,
-    position: u64,
-    failure: Option<io::ErrorKind>,
-}
-
-#[derive(Clone)]
-pub struct PipeAudioReader {
-    state: Arc<Mutex<PipeState>>,
-    eof: Arc<AtomicBool>,
-}
-
-impl PipeAudioReader {
-    pub fn producer_eof(&self) -> bool {
-        self.eof.load(Ordering::Acquire)
-    }
-
-    pub fn report(&self) {
-        if let Ok(state) = self.state.lock() {
-            println!(
-                "pipe_bytes_consumed={} pipe_producer_eof={} pipe_read_failure={:?}",
-                state.position,
-                self.producer_eof(),
-                state.failure
-            );
-        }
-    }
-}
-
-impl Read for PipeAudioReader {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if output.is_empty() {
-            return Ok(0);
-        }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("audio pipe poisoned"))?;
-        if let Some(kind) = state.failure {
-            return Err(io::Error::new(kind, "audio pipe already failed"));
-        }
-        if state.current.position() as usize == state.current.get_ref().len() {
-            match state.incoming.recv_timeout(PIPE_IDLE_TIMEOUT) {
-                Ok(Ok(chunk)) => state.current = io::Cursor::new(chunk),
-                Ok(Err(error)) => {
-                    state.failure = Some(error.kind());
-                    return Err(error);
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) if self.producer_eof() => return Ok(0),
-                Err(error) => {
-                    let kind = match error {
-                        mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
-                        mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
-                    };
-                    state.failure = Some(kind);
-                    return Err(io::Error::new(kind, "audio producer stopped responding"));
-                }
-            }
-        }
-        let count = state.current.read(output)?;
-        state.position += count as u64;
-        Ok(count)
-    }
-}
-
-impl io::Seek for PipeAudioReader {
-    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("audio pipe poisoned"))?;
-        // Position queries and no-op seeks are fine. No backward seeking or
-        // unbounded replay cache. Symphonia handles its own lookback buffer.
-        if matches!(position, io::SeekFrom::Current(0))
-            || matches!(position, io::SeekFrom::Start(offset) if offset == state.position)
-        {
-            Ok(state.position)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "audio pipe is not seekable",
-            ))
-        }
-    }
-}
 
 pub struct PipeAudio {
     child: Child,
@@ -474,6 +384,7 @@ impl Drop for PipeAudio {
     fn drop(&mut self) {
         // Closing the job terminates the producer and descendants, including
         // when the reader is blocked on backpressure or playback is cancelled.
+        self.reader.cancel();
         drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -491,6 +402,13 @@ impl YtDlpCliResolver {
         {
             return Err(ProviderError::InvalidInput);
         }
+        let value = match std::env::var("VELOCE_PIPE_KIB") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(ProviderError::InvalidBufferCapacity),
+        };
+        let capacity = pipe_buffer::capacity(value.as_deref())
+            .ok_or(ProviderError::InvalidBufferCapacity)?;
         let flight = SINGLE_FLIGHT
             .lock()
             .map_err(|_| ProviderError::ResolverProcessControl)?;
@@ -549,26 +467,24 @@ impl YtDlpCliResolver {
         }
         let mut stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
-        let (tx, rx) = mpsc::sync_channel(PIPE_SLOTS);
         let (err_tx, err_rx) = mpsc::sync_channel(1);
-        let eof = Arc::new(AtomicBool::new(false));
-        let producer_eof = eof.clone();
+        let reader = PipeAudioReader::new(capacity);
+        let producer = reader.clone();
         std::thread::spawn(move || {
+            let mut bytes = vec![0; pipe_buffer::CHUNK];
             loop {
-                let mut bytes = vec![0; PIPE_CHUNK];
                 match stdout.read(&mut bytes) {
                     Ok(0) => {
-                        producer_eof.store(true, Ordering::Release);
+                        producer.end(None);
                         break;
                     }
                     Ok(count) => {
-                        bytes.truncate(count);
-                        if tx.send(Ok(bytes)).is_err() {
+                        if !producer.push(&bytes[..count]) {
                             break;
                         }
                     }
                     Err(error) => {
-                        let _ = tx.send(Err(error));
+                        producer.end(Some(error.kind()));
                         break;
                     }
                 }
@@ -580,15 +496,7 @@ impl YtDlpCliResolver {
         Ok(PipeAudio {
             child,
             job: Some(job),
-            reader: PipeAudioReader {
-                state: Arc::new(Mutex::new(PipeState {
-                    incoming: rx,
-                    current: io::Cursor::new(Vec::new()),
-                    position: 0,
-                    failure: None,
-                })),
-                eof,
-            },
+            reader,
             stderr: err_rx,
             _flight: flight,
         })

@@ -41,6 +41,7 @@ pub enum ProviderError {
     ResolverMissing,
     ResolverTimeout,
     ResolverFailed,
+    InvalidBufferCapacity,
     MediaPipeIdleTimeout,
     MediaPipeReadFailed,
     ResolverTransferTimeout,
