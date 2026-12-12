@@ -64,8 +64,9 @@ fn run() -> Result<()> {
         );
     }
     #[cfg(windows)]
-    if let Some(mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-fetch-play" | "yt-fetch-profile")) =
-        command.as_deref().and_then(OsStr::to_str)
+    if let Some(
+        mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-fetch-play" | "yt-fetch-profile"),
+    ) = command.as_deref().and_then(OsStr::to_str)
     {
         let ids: Vec<_> = args
             .take(33)

@@ -67,10 +67,8 @@ impl StagedAudio {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| ProviderError::MediaStagingFailed)?
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "veloce-audio-{}-{nonce}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("veloce-audio-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&directory).map_err(|_| ProviderError::MediaStagingFailed)?;
         Ok(Self {
             directory,
@@ -96,7 +94,8 @@ impl Drop for StagedAudio {
 }
 
 fn staged_size(path: &Path) -> Result<u64> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| ProviderError::MediaStagingFailed)?;
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|_| ProviderError::MediaStagingFailed)?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_MEDIA_BYTES {
         return Err(ProviderError::MediaStagingFailed);
     }
