@@ -23,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-bench <authorized-video-id-or-url>\n       veloce yt-bench-headless <authorized-video-id-or-url>\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(feature = "lean-provider")]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
@@ -54,12 +54,12 @@ fn run() -> Result<()> {
         println!("selected_video_id={id}");
         drop(tracks);
         drop(catalog);
-        return run_youtube_pipe(&[id], mode == "yt-search-profile", false);
+        return run_youtube_pipe(&[id], mode == "yt-search-profile", false, false);
     }
     #[cfg(windows)]
     if let Some(
         mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-direct-play" | "yt-direct-profile"
-        | "yt-stream-probe" | "yt-fetch-play" | "yt-fetch-profile"),
+        | "yt-stream-probe" | "yt-fetch-play" | "yt-fetch-profile" | "yt-bench" | "yt-bench-headless"),
     ) = command.as_deref().and_then(OsStr::to_str)
     {
         let ids: Vec<_> = args
@@ -68,15 +68,20 @@ fn run() -> Result<()> {
             .collect::<std::result::Result<_, _>>()?;
         if ids.is_empty()
             || ids.len() > 32
-            || (matches!(mode, "yt-resolve" | "yt-stream-probe") && ids.len() != 1)
+            || (matches!(mode, "yt-resolve" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless") && ids.len() != 1)
         {
             return Err("resolver requires 1-32 videos (one for yt-resolve)".into());
         }
         if matches!(mode, "yt-fetch-play" | "yt-fetch-profile") {
             return run_youtube_staged(&ids, mode == "yt-fetch-profile");
         }
-        if matches!(mode, "yt-play" | "yt-profile" | "yt-stream-probe") {
-            return run_youtube_pipe(&ids, mode != "yt-play", mode == "yt-stream-probe");
+        if matches!(mode, "yt-play" | "yt-profile" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless") {
+            return run_youtube_pipe(
+                &ids,
+                !matches!(mode, "yt-play" | "yt-bench"),
+                mode == "yt-stream-probe",
+                matches!(mode, "yt-bench" | "yt-bench-headless"),
+            );
         }
         return run_youtube(&ids, mode);
     }
@@ -248,7 +253,7 @@ fn run_youtube(ids: &[String], mode: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool) -> Result<()> {
+fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool, bench: bool) -> Result<()> {
     use std::io::Write;
 
     let resolver = veloce::providers::external::YtDlpCliResolver::from_env();
@@ -256,6 +261,11 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool) -> Result<()> {
         let started = std::time::Instant::now();
         let mut pipe = resolver.stream_authorized_audio(id)?;
         let reader = pipe.reader();
+        let monitor = if bench { Some(pipe.monitor()?) } else { None };
+        let mut timing = PlaybackTiming::default();
+        if bench {
+            println!("benchmark_mode={}", if profile { "headless-realtime" } else { "windows-device" });
+        }
         println!("transport=incremental-pipe");
         let result = rodio::Decoder::builder()
             .with_data(reader.clone())
@@ -264,12 +274,19 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool) -> Result<()> {
             .build()
             .map_err(|_| "stream is not decodable as forward-only M4A".into())
             .and_then(|source| {
-                render_source(source, profile, probe, || {
+                render_source_measured(source, profile, probe, || {
                     println!("first_pcm_ms={}", started.elapsed().as_millis());
                     println!("first_pcm_before_pipe_eof={}", !reader.producer_eof());
+                    if let Some(monitor) = &monitor {
+                        monitor.mark_playing();
+                    }
                     let _ = std::io::stdout().flush();
-                })
+                }, bench.then_some(&mut timing))
             });
+        if let Some(monitor) = monitor {
+            monitor.finish();
+            timing.report(started, profile);
+        }
         if probe && result.is_ok() {
             drop(reader);
             drop(pipe);
@@ -372,12 +389,46 @@ fn process_with_duration(
 }
 
 fn render_source(
-    mut source: impl rodio::Source,
+    source: impl rodio::Source,
     profile: bool,
     stop_after_first: bool,
     first_pcm: impl FnOnce(),
 ) -> Result<f64> {
+    render_source_measured(source, profile, stop_after_first, first_pcm, None)
+}
+
+#[derive(Default)]
+struct PlaybackTiming {
+    first_decoded: Option<std::time::Instant>,
+    first_submitted: Option<std::time::Instant>,
+    max_decode_ms: u128,
+    starvation_events: u64,
+    max_queued_blocks: usize,
+}
+
+impl PlaybackTiming {
+    #[cfg(windows)]
+    fn report(&self, start: std::time::Instant, headless: bool) {
+        println!("bench_playback={}", serde_json::json!({
+            "first_decoded_ms": self.first_decoded.map(|t| t.duration_since(start).as_millis()),
+            "first_submitted_ms": self.first_submitted.map(|t| t.duration_since(start).as_millis()),
+            "max_decode_block_ms": self.max_decode_ms,
+            "starvation_proxy_events": self.starvation_events,
+            "max_pcm_queued_blocks": self.max_queued_blocks,
+            "mode": if headless { "paced-mixer" } else { "device-sink" },
+        }));
+    }
+}
+
+fn render_source_measured(
+    mut source: impl rodio::Source,
+    profile: bool,
+    stop_after_first: bool,
+    first_pcm: impl FnOnce(),
+    mut timing: Option<&mut PlaybackTiming>,
+) -> Result<f64> {
     use rodio::{Sink, buffer::SamplesBuffer};
+    use std::time::{Duration, Instant};
 
     let mut first_pcm = Some(first_pcm);
     let channels = source.channels();
@@ -410,12 +461,35 @@ fn render_source(
         while !profile && sink.len() >= 4 {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        let decode_start = Instant::now();
         let samples: Vec<_> = source.by_ref().take(samples_per_block).collect();
         if samples.is_empty() {
             break;
         }
         let len = samples.len();
+        if let Some(stats) = timing.as_deref_mut() {
+            let now = Instant::now();
+            stats.first_decoded.get_or_insert(now);
+            stats.max_decode_ms = stats.max_decode_ms.max(decode_start.elapsed().as_millis());
+            if profile {
+                if let Some(first) = stats.first_submitted {
+                    let deadline = first + Duration::from_secs_f64(
+                        count as f64 / (f64::from(rate) * f64::from(channels)),
+                    );
+                    if now > deadline + Duration::from_millis(20) {
+                        stats.starvation_events += 1;
+                    }
+                    std::thread::sleep(deadline.saturating_duration_since(now));
+                }
+            } else if count != 0 && sink.empty() {
+                stats.starvation_events += 1;
+            }
+        }
         sink.append(SamplesBuffer::new(channels, rate, samples));
+        if let Some(stats) = timing.as_deref_mut() {
+            stats.first_submitted.get_or_insert_with(Instant::now);
+            stats.max_queued_blocks = stats.max_queued_blocks.max(sink.len());
+        }
         count += len as u64;
         if profile {
             for _ in 0..len {
@@ -437,6 +511,12 @@ fn render_source(
         return Err("no audio decoded".into());
     }
     if profile {
+        if let Some(first) = timing.and_then(|stats| stats.first_submitted) {
+            let end = first + Duration::from_secs_f64(
+                count as f64 / (f64::from(rate) * f64::from(channels)),
+            );
+            std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        }
         println!("rate={rate} channels={channels} samples={count} peak={peak:.6}");
     } else {
         sink.sleep_until_end();

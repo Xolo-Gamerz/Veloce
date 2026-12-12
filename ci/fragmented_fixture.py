@@ -37,7 +37,7 @@ def zero_duration(data, offset):
     return data[:offset] + u32(0) + data[offset + 4:]
 
 
-def fragmented_aac(source):
+def fragmented_aac(source, fragment_count=24):
     top = dict((b[4:8], b) for b in children(b"\0" * 8 + source))
     moov = top[b"moov"]
     trak = child(moov, b"trak")
@@ -72,7 +72,7 @@ def fragmented_aac(source):
     sizes = sizes * 8
     payload *= 8
     fragments = [init]
-    for i in range(24):
+    for i in range(fragment_count):
         mfhd = full(b"mfhd", 0, u32(i + 1))
         tfhd = full(b"tfhd", 0x020000, u32(track_id))
         tfdt = full(b"tfdt", 0, u32(i * len(sizes) * 1024))

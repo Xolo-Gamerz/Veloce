@@ -5,7 +5,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,6 +19,9 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+#[path = "telemetry.rs"]
+mod telemetry;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
@@ -381,6 +384,15 @@ pub struct PipeAudio {
 impl PipeAudio {
     pub fn reader(&self) -> PipeAudioReader {
         self.reader.clone()
+    }
+
+    pub fn monitor(&self) -> Result<telemetry::Monitor> {
+        let job = self.job.as_ref().ok_or(ProviderError::ResolverProcessControl)?;
+        // SAFETY: the live job owns this handle; the sampler receives a duplicate.
+        let borrowed = unsafe { BorrowedHandle::borrow_raw(job.0.cast()) };
+        let owned = borrowed.try_clone_to_owned()
+            .map_err(|_| ProviderError::ResolverProcessControl)?;
+        Ok(telemetry::Monitor::start(owned))
     }
 
     pub fn finish(&mut self) -> Result<(f64, usize)> {

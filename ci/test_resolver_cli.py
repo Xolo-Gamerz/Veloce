@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import ctypes
+import json
+import time
 
 
 def main():
@@ -136,6 +138,41 @@ def main():
                     raise RuntimeError(f"pipe decode incomplete: {output}")
             elif "youtube_full_track=pass" in output or "HttpForbidden" not in error:
                 raise RuntimeError(f"denial was not terminal: {output} {error}")
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root)
+        media = root / "short.m4a"
+        media.write_bytes(fragmented_aac(aac.read_bytes(), fragment_count=2))
+        baseline = subprocess.run([binary, "profile", media], capture_output=True,
+                                  text=True, check=True, timeout=20)
+        rate, channels, samples = map(int, re.search(
+            r"rate=(\d+) channels=(\d+) samples=(\d+)", baseline.stdout).groups())
+        duration = samples / (rate * channels)
+        gate = root / "bench.gate"
+        gate.touch()
+        bench_env = dict(env, VELOCE_TEST_PIPE_AAC=str(media),
+                         VELOCE_TEST_PIPE_DURATION=str(duration),
+                         VELOCE_TEST_PIPE_GATE=str(gate))
+        start = time.monotonic()
+        result = subprocess.run([binary, "yt-bench-headless", "AAAAAAAAAAA"],
+                                env=bench_env, capture_output=True, text=True, timeout=25)
+        elapsed = time.monotonic() - start
+        if result.returncode or "youtube_full_track=pass" not in result.stdout:
+            raise RuntimeError(f"benchmark failed: {result}")
+        if elapsed < duration * 0.95:
+            raise RuntimeError("benchmark was not realtime")
+        def metric(name):
+            return json.loads(next(line.split("=", 1)[1] for line in result.stdout.splitlines()
+                                   if line.startswith(name + "=")))
+        resources = metric("bench_resources")
+        timing = metric("bench_playback")
+        if (resources["samples"] < 5 or resources["playback_samples"] < 3
+                or resources["sampled_combined_peak_ws"] < resources["sampled_player_peak_ws"]
+                or not resources["mean_playback_combined_ws"]
+                or not resources["sampled_resolver_tree_peak_ws"]
+                or timing["max_pcm_queued_blocks"] > 4
+                or timing["first_decoded_ms"] > timing["first_submitted_ms"]):
+            raise RuntimeError(f"invalid realtime benchmark metrics: {result.stdout}")
+        print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass")
     print("incremental_pipe_fixture=PASS early_pcm=pass full_decode=pass denial=pass cancellation=pass")
     print("staged_transfer_fixture=PASS decode=pass denial=pass missing=pass duration=pass cleanup=pass")
     print("external_resolver_fixture=PASS valid_ticket=pass denial=pass unsafe_url=pass output_cap=pass invalid_id=pass missing_binary=pass")
