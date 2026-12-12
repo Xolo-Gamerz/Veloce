@@ -86,7 +86,15 @@ impl LeanProvider {
             check_status(response.status().as_u16())?;
             let bytes = read_bounded(response, MAX_BOOTSTRAP)?;
             let page = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
-            self.version = Some(find_client_version(page).ok_or(ProviderError::BootstrapMissing)?);
+            // A pinned public client version is an explicit test configuration,
+            // not an automatic fallback across identities or access controls.
+            // Do not use it after an HTTP denial or a rate limit.
+            let fallback = std::env::var("VELOCE_MUSIC_CLIENT_VERSION").ok();
+            self.version = Some(
+                find_client_version(page)
+                    .or_else(|| fallback.filter(|version| valid_version(version)))
+                    .ok_or(ProviderError::BootstrapMissing)?,
+            );
         }
         self.version
             .as_deref()
@@ -171,14 +179,15 @@ fn find_client_version(page: &str) -> Option<String> {
         let tail = tail.trim_start().strip_prefix(':')?.trim_start();
         let tail = tail.strip_prefix('"')?;
         let (version, _) = tail.split_once('"')?;
-        if version.is_empty()
-            || version.len() > 64
-            || !version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-        {
-            return None;
-        }
-        Some(version.to_owned())
+        valid_version(version).then(|| version.to_owned())
     })
+}
+
+fn valid_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && value.contains('.')
 }
 
 fn valid_id(value: &str) -> bool {
