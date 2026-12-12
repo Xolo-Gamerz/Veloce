@@ -3,7 +3,7 @@
 //! experimental: its private API may change, and direct URLs are not guaranteed.
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
-use std::io::{self, Read};
+use std::io::Read;
 use std::time::Duration;
 
 const MAX_RESPONSE: u64 = 1024 * 1024;
@@ -84,9 +84,7 @@ impl LeanProvider {
             check_status(response.status().as_u16())?;
             let bytes = read_bounded(response, MAX_BOOTSTRAP)?;
             let page = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
-            self.version = Some(
-                find_client_version(page).ok_or(ProviderError::InvalidResponse)?,
-            );
+            self.version = Some(find_client_version(page).ok_or(ProviderError::InvalidResponse)?);
         }
         self.version.as_deref().ok_or(ProviderError::InvalidResponse)
     }
@@ -97,8 +95,7 @@ impl LeanProvider {
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": version,
-                "hl": "en",
-                "gl": "US"
+                "hl": "en"
             }
         });
         let response = self
@@ -301,6 +298,7 @@ fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     fn item(id: &str) -> Value {
         json!({"musicResponsiveListItemRenderer":{
