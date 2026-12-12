@@ -119,6 +119,91 @@ jobs:
       - name: Decode a complete real recording via built-in catalog
         run: python ci/profile_open_music.py ./veloce.exe
 
+  live_youtube:
+    name: Authorized YouTube native decode (opt-in)
+    if: vars.VELOCE_AUTHORIZED_YOUTUBE_ID != ''
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+      - name: Install separate upstream resolver tools
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo yt-dlp/yt-dlp --pattern yt-dlp.exe --pattern SHA2-256SUMS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $line = Get-Content SHA2-256SUMS | Where-Object { $_ -match '^[a-fA-F0-9]{64}\s+\*?yt-dlp\.exe    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+      - name: Publish executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+ }
+          if (@($line).Count -ne 1) { throw 'Missing resolver checksum' }
+          $expected = ($line -split '\s+')[0]
+          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne $expected) { throw 'Resolver checksum mismatch' }
+          gh release download --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VELOCE_YT_DLP=$((Resolve-Path yt-dlp.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          "VELOCE_QUICKJS=$((Resolve-Path qjs-windows-x86_64.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+      - name: Decode authorized recording and check PCM
+        shell: pwsh
+        env:
+          VIDEO_ID: ${{ vars.VELOCE_AUTHORIZED_YOUTUBE_ID }}
+        run: |
+          if ($env:VIDEO_ID -notmatch '^[A-Za-z0-9_-]{11}    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+      - name: Publish executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+) { throw 'Expected one authorized video ID' }
+          $output = & ./veloce.exe yt-profile $env:VIDEO_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Live playback failed; no live acceptance' }
+          $output
+          $line = $output | Where-Object { $_ -match '^rate=\d+ channels=\d+ samples=\d+ peak=' }
+          if ($line -notmatch 'samples=(\d+) peak=([0-9.]+)    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+      - name: Publish executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+) { throw 'Missing PCM metrics' }
+          if ([long]$Matches[1] -le 4096 -or [double]$Matches[2] -le 0.000001) { throw 'Insufficient non-silent PCM' }
+          if ($output -notcontains 'youtube_track=1') { throw 'Playback incomplete' }
+          'Authorized live native decode: PASS (audibility unverified)' | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, lint]

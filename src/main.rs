@@ -1,5 +1,7 @@
 mod queue;
 mod range;
+#[cfg(any(windows, test))]
+mod youtube_input;
 
 use std::error::Error;
 use std::ffi::OsStr;
@@ -21,7 +23,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id> [video-id ...]\n       veloce yt-profile <video-id> [video-id ...]";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(feature = "lean-provider")]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
@@ -35,34 +37,47 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    #[cfg(all(windows, feature = "lean-provider"))]
+    if let Some(mode @ ("yt-search-play" | "yt-search-profile")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        let query = args.next().ok_or("missing query")?;
+        let selection = args.next().ok_or("missing result number (1-20)")?;
+        let selection: usize = selection
+            .to_str()
+            .ok_or("invalid result number")?
+            .parse()?;
+        if args.next().is_some() || !(1..=20).contains(&selection) {
+            return Err("expected a query and result number (1-20)".into());
+        }
+        let mut catalog = veloce::providers::youtube::LeanProvider::new()?;
+        let tracks = catalog.search(query.to_str().ok_or("invalid query")?)?;
+        let track = tracks.get(selection - 1).ok_or("result not found")?;
+        let id = youtube_input::video_id(&track.id)?;
+        println!("selected_video_id={id}");
+        drop(tracks);
+        drop(catalog);
+        return run_youtube(
+            &[id],
+            if mode == "yt-search-profile" {
+                "yt-profile"
+            } else {
+                "yt-play"
+            },
+        );
+    }
     #[cfg(windows)]
     if let Some(mode @ ("yt-resolve" | "yt-play" | "yt-profile")) =
         command.as_deref().and_then(OsStr::to_str)
     {
-        let ids: Vec<_> = args.take(33).collect();
+        let ids: Vec<_> = args
+            .take(33)
+            .map(|arg| youtube_input::video_id(arg.to_str().unwrap_or_default()))
+            .collect::<std::result::Result<_, _>>()?;
         if ids.is_empty() || ids.len() > 32 || (mode == "yt-resolve" && ids.len() != 1) {
-            return Err("resolver requires 1-32 IDs (one for yt-resolve)".into());
+            return Err("resolver requires 1-32 videos (one for yt-resolve)".into());
         }
-        let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
-        let profile = mode == "yt-profile";
-        for (index, id) in ids.iter().enumerate() {
-            let ticket = resolver.resolve(id.to_str().ok_or("invalid video ID")?)?;
-            println!(
-                "resolver_peak_commit={}",
-                resolver.last_peak_commit.unwrap_or(0)
-            );
-            ticket.ensure_fresh()?;
-            if mode == "yt-resolve" {
-                println!("resolver=pass format=140; audio=UNVERIFIED");
-                return Ok(());
-            }
-            play_ticket(ticket, 64 * 1024, profile)?;
-            println!("youtube_track={}", index + 1);
-            if profile {
-                windows::memory()?;
-            }
-        }
-        return Ok(());
+        return run_youtube(&ids, mode);
     }
     if let Some(
         mode @ ("catalog-search" | "play-catalog" | "profile-catalog" | "music-search"
@@ -193,6 +208,32 @@ fn run() -> Result<()> {
         if profile {
             println!("cycle={cycle}");
             #[cfg(windows)]
+            windows::memory()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_youtube(ids: &[String], mode: &str) -> Result<()> {
+    let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
+    let profile = mode == "yt-profile";
+    for (index, id) in ids.iter().enumerate() {
+        let started = std::time::Instant::now();
+        let ticket = resolver.resolve(id)?;
+        println!(
+            "resolver_peak_commit={}",
+            resolver.last_peak_commit.unwrap_or(0)
+        );
+        println!("resolve_ms={}", started.elapsed().as_millis());
+        ticket.ensure_fresh()?;
+        if mode == "yt-resolve" {
+            println!("resolver=pass format=140; audio=UNVERIFIED");
+            return Ok(());
+        }
+        play_ticket(ticket, 64 * 1024, profile)?;
+        println!("youtube_track={}", index + 1);
+        if profile {
             windows::memory()?;
         }
     }

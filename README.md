@@ -113,3 +113,14 @@ cargo test --locked --release --test live_resolver -- --ignored --nocapture
 ```
 
 Resolver success alone is not audio success. The ignored test runs the full native decode path, requires non-silent PCM, and prints the child job peak commit and player OS memory counters. It is not a complete catalog acceptance test or combined RSS measurement. The 100 MB transient and 30 MB steady-state budgets are **targets, not measurements**. The process is assigned to a Windows kill-on-close job immediately after spawn; this is not an atomic sandbox. Direct manifest playback remains the deterministic HTTP fixture resolver; the regular CI does not call live external sources. The old lean direct diagnostic is manual opt-in. Next-track timed prefetch, combined tree RSS and multi-track live proof remain outstanding. See #2 and the roadmap tracker.
+
+### Play an authorized YouTube link or a search result
+
+```powershell
+.\veloce.exe yt-play "https://music.youtube.com/watch?v=<video-id>"
+.\veloce.exe yt-search "query"
+.\veloce.exe yt-search-play "query" 1
+.\veloce.exe yt-search-profile "query" 1
+```
+
+Search-play selects the explicit 1-based result (1–20); search results can change, so use a known video ID or link when identity matters. Links are reduced to validated video IDs before any subprocess starts; playlists are not expanded. The catalog HTTP client is dropped before resolving audio. The resolver reports its elapsed milliseconds and child job peak commit separately. Live playback requires a user-installed yt-dlp/QuickJS, authorized audio and an available Windows output device; a successful profile verifies decoded PCM, not audible speakers. The opt-in Windows live CI accepts the repository variable `VELOCE_AUTHORIZED_YOUTUBE_ID` for a recording you have permission to stream. It is independent of the release gates and never retries provider denial. Without this variable the live job is skipped, not passed.

@@ -34,6 +34,9 @@ def main():
     match = re.search(r"resolver_peak_commit=(\d+)", result)
     if not match or int(match.group(1)) <= 0:
         raise RuntimeError("missing child job peak commit")
+    run("https://youtu.be/AAAAAAAAAAA?t=20", 0)
+    run("https://music.youtube.com/watch?v=AAAAAAAAAAA", 0)
+    run("https://youtube.com.evil.test/watch?v=AAAAAAAAAAA", 1, "InvalidInput")
     run("BBBBBBBBBBB", 1, "BotVerificationRequired")
     run("CCCCCCCCCCC", 1, "InvalidResponse")
     run("DDDDDDDDDDD", 1, "ResolverOutputTooLarge")
