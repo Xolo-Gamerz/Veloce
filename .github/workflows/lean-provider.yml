@@ -1,0 +1,87 @@
+name: Lean native provider checks
+
+on:
+  pull_request:
+    paths:
+      - 'src/providers/**'
+      - 'src/lib.rs'
+      - 'src/transport.rs'
+      - 'src/range.rs'
+      - 'src/range_tests.rs'
+      - 'examples/lean_catalog.rs'
+      - 'ci/profile_lean.py'
+      - 'ci/test_profile_lean.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/lean-provider.yml'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Require live legacy direct YouTube diagnostics (not external resolver)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-provider-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  # Explicit public WEB_REMIX version from the tested 0.14.1 reference.
+  # Used only when a successful home response lacks a version; not after denial.
+  VELOCE_MUSIC_CLIENT_VERSION: '1.20250219.01.00'
+
+jobs:
+  lean:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lean-provider
+          cache-on-failure: true
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Verify exact peak memory gate
+        run: python -m unittest discover -s ci -p 'test_profile_lean.py'
+      - name: Native provider unit and transport tests
+        run: cargo test --locked --release --features lean-provider --lib --example lean_catalog
+      - name: Build only the lean provider experiment
+        run: cargo build --locked --release --features lean-provider --example lean_catalog
+      - name: Verify no heavy extractor in activated dependency tree
+        shell: bash
+        run: |
+          cargo tree --locked --features lean-provider --edges normal > lean-dependencies.txt
+          if grep -Ei 'rustypipe|innertube-rs|rquickjs|boa_engine|botguard' lean-dependencies.txt; then
+            echo "::error::Unexpected extractor runtime in lean-provider"
+            exit 1
+          fi
+      - name: Windows deterministic AAC fixture and memory
+        if: runner.os == 'Windows'
+        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe
+      - name: Linux deterministic AAC fixture and memory
+        if: runner.os == 'Linux'
+        run: python ci/profile_lean.py target/release/examples/lean_catalog
+      - name: Explicit live legacy diagnostic
+        if: github.event_name == 'workflow_dispatch' && inputs.live
+        shell: bash
+        run: |
+          python ci/profile_lean.py target/release/examples/lean_catalog${{ runner.os == 'Windows' && '.exe' || '' }} --require-live
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: lean-dependencies-${{ runner.os }}
+          path: lean-dependencies.txt
+          if-no-files-found: ignore
+          retention-days: 7

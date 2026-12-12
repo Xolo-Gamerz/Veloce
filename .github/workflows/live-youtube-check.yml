@@ -1,0 +1,55 @@
+# One-off live experiment against the exact previously green Windows release artifact.
+# Artifact expires; do not use this historical check as a permanent release gate.
+# Test media: Big Buck Bunny, (c) copyright 2008 Blender Foundation / www.bigbuckbunny.org
+# CC BY 3.0: https://peach.blender.org/about/
+# https://www.youtube.com/watch?v=wuRe9VnV1js
+name: Real YouTube playback experiment
+
+on:
+  # Historical artifact only; do not rerun a known provider denial on each PR update.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  live_youtube:
+    name: Real YouTube PCM - verified release artifact
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce-windows-x64
+          run-id: 48986300117
+          github-token: ${{ github.token }}
+      - name: Install separate upstream resolver tools
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 2026.12.06 --repo yt-dlp/yt-dlp --pattern yt-dlp.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5') { throw 'Resolver checksum mismatch' }
+          gh release download v0.18.0 --repo quickjs-ng/quickjs --pattern qjs-windows-x86_64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash qjs-windows-x86_64.exe -Algorithm SHA256).Hash -ne 'ff03398d74ea6e6bd3a8e58058f7003225abcac229d7d57775b7aaae812a49c7') { throw 'QuickJS checksum mismatch' }
+          "VELOCE_YT_DLP=$((Resolve-Path yt-dlp.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          "VELOCE_QUICKJS=$((Resolve-Path qjs-windows-x86_64.exe).Path)" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+      - name: Decode authorized recording and check PCM
+        shell: pwsh
+        env:
+          VIDEO_ID: wuRe9VnV1js
+        run: |
+          if ($env:VIDEO_ID -notmatch '^[A-Za-z0-9_-]{11}$') { throw 'Expected one authorized video ID' }
+          $output = & ./veloce.exe yt-profile $env:VIDEO_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Live playback failed; no live acceptance' }
+          $output
+          $line = $output | Where-Object { $_ -match '^rate=\d+ channels=\d+ samples=\d+ peak=' }
+          if ($line -notmatch 'samples=(\d+) peak=([0-9.]+)$') { throw 'Missing PCM metrics' }
+          if ([long]$Matches[1] -le 4096 -or [double]$Matches[2] -le 0.000001) { throw 'Insufficient non-silent PCM' }
+          if ($output -notcontains 'youtube_track=1') { throw 'Playback incomplete' }
+          if ([long]$Matches[1] -lt 1000000) { throw 'Expected a substantial recording, not a short fixture' }
+          'Authorized live native decode: PASS (audibility unverified)' | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+

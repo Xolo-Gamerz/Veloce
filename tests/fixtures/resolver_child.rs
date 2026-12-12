@@ -1,0 +1,121 @@
+//! Fake CLI resolver: tests invocation and output handling, never contacts YouTube.
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    assert!(args.iter().any(|arg| arg == "--ignore-config"));
+    assert!(args.iter().any(|arg| arg == "--no-plugin-dirs"));
+    assert!(args.iter().any(|arg| arg == "--no-js-runtimes"));
+    let pipe = args.windows(2).any(|pair| pair[0] == "-o" && pair[1] == "-");
+    assert!(args.windows(2).any(|pair| pair[0] == "-f" &&
+        pair[1] == if pipe { "140[protocol=https]" } else { "140" }));
+    assert!(args.windows(2).any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs")));
+    let id = args.last().unwrap().rsplit('=').next().unwrap();
+    if pipe {
+        use std::io::Write;
+        use std::time::{Duration, Instant};
+        assert!(args.iter().any(|arg| arg == "--no-simulate"));
+        assert!(args.iter().any(|arg| arg == "--no-part"));
+        assert!(!args.iter().any(|arg| arg == "--paths"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
+        if id == "BBBBBBBBBBB" {
+            eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+            std::process::exit(1);
+        }
+        let duration = if id == "KKKKKKKKKKK" {
+            std::env::var("VELOCE_TEST_PIPE_DURATION_LONG")
+                .unwrap_or_else(|_| std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap())
+        } else {
+            std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
+        };
+        eprintln!(r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+        let fixture = if id == "KKKKKKKKKKK" {
+            std::env::var_os("VELOCE_TEST_PIPE_AAC_LONG")
+                .unwrap_or_else(|| std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap())
+        } else {
+            std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap()
+        };
+        let bytes = std::fs::read(fixture).unwrap();
+        let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
+        std::fs::write(gate.with_extension("pid"), std::process::id().to_string()).unwrap();
+        if id == "JJJJJJJJJJJ" {
+            // Model a stalled resolver after spawn, before any media arrives.
+            std::thread::sleep(Duration::from_secs(30));
+            std::process::exit(3);
+        }
+        let mut out = std::io::stdout().lock();
+        let split = bytes.len() / 2;
+        out.write_all(&bytes[..split]).unwrap();
+        out.flush().unwrap();
+        let start = Instant::now();
+        while !gate.exists() {
+            if start.elapsed() > Duration::from_secs(12) {
+                std::process::exit(2);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if id == "EEEEEEEEEEE" {
+            eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+            std::process::exit(1);
+        }
+        if id == "FFFFFFFFFFF" {
+            eprintln!("ERROR: Content too short: private-fixture");
+            std::process::exit(1);
+        }
+        if id == "GGGGGGGGGGG" {
+            eprintln!("ERROR: Read timed out: private-fixture");
+            std::process::exit(1);
+        }
+        if id == "HHHHHHHHHHH" {
+            eprintln!("ERROR: unexpected private-fixture");
+            std::process::exit(7);
+        }
+        if id == "IIIIIIIIIII" {
+            return;
+        }
+        out.write_all(&bytes[split..]).unwrap();
+        out.flush().unwrap();
+        return;
+    }
+    if args.iter().any(|arg| arg == "--no-simulate") {
+        assert!(!args.iter().any(|arg| arg == "--simulate"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--fixup" && pair[1] == "never"));
+        let directory = args
+            .windows(2)
+            .find(|pair| pair[0] == "--paths")
+            .map(|pair| std::path::Path::new(&pair[1]))
+            .unwrap();
+        let file = directory.join("audio.m4a");
+        match id {
+            "AAAAAAAAAAA" | "EEEEEEEEEEE" => {
+                std::fs::copy(std::env::var_os("VELOCE_TEST_AAC").unwrap(), file).unwrap();
+                let duration = if id == "EEEEEEEEEEE" { "120".to_string() } else {
+                    std::env::var("VELOCE_TEST_AAC_DURATION").unwrap()
+                };
+                println!(r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+            }
+            "BBBBBBBBBBB" => {
+                std::fs::write(directory.join("audio.m4a.part"), b"partial").unwrap();
+                eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+                std::process::exit(1);
+            }
+            "CCCCCCCCCCC" => println!(r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120}}"#),
+            _ => std::process::exit(1),
+        }
+        return;
+    }
+    assert!(args.iter().any(|arg| arg == "--simulate"));
+    match id {
+        "AAAAAAAAAAA" => println!(
+            r#"{{"url":"https://r1.googlevideo.com/audio?expire=4102444800&signature=private-fixture","format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120,"http_headers":{{"User-Agent":"fixture"}}}}"#
+        ),
+        "BBBBBBBBBBB" => {
+            eprintln!("ERROR: Sign in to confirm you're not a bot. private-fixture");
+            std::process::exit(1);
+        }
+        "CCCCCCCCCCC" => println!(
+            r#"{{"url":"https://googlevideo.com.evil.test/audio?signature=private-fixture","format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","http_headers":{{}}}}"#
+        ),
+        "DDDDDDDDDDD" => println!("{}", "x".repeat(40 * 1024)),
+        _ => std::process::exit(1),
+    }
+}

@@ -1,0 +1,27 @@
+name: Upstream stdout recovery experiment
+on:
+  pull_request:
+    paths:
+      - 'ci/probe_upstream_stdout.py'
+      - '.github/workflows/stdout-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch exact desktop nightly
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 2026.12.10.232943 --repo yt-dlp/yt-dlp-nightly-builds --pattern yt-dlp.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash yt-dlp.exe -Algorithm SHA256).Hash -ne '9f845120b34be612645ae913c76e641d3f14712a6169bb4411029ca222dae8ad') { throw 'Checksum mismatch' }
+      - name: Probe synthetic loopback HTTP failures
+        run: python ci/probe_upstream_stdout.py ./yt-dlp.exe

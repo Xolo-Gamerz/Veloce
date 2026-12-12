@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "id": "piano",
+      "title": "Emotional piano",
+      "artist": "triangelx",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/7/70/Emotional_piano.wav",
+      "source": "https://commons.wikimedia.org/wiki/File:Emotional_piano.wav",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "bitpop",
+      "title": "Bitpop",
+      "artist": "Laurel Wreath of Victors",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5c/Bitpop.wav",
+      "source": "https://commons.wikimedia.org/wiki/File:Bitpop.wav",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "bach24",
+      "title": "Bach — Goldberg Variations, Variation 24",
+      "artist": "Dave Grossman and Bradley Lehman",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/91/988-v24.lehman1.wav",
+      "source": "https://commons.wikimedia.org/wiki/File:988-v24.lehman1.wav",
+      "license": "CC0-1.0"
+    }
+  ]
+}

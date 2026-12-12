@@ -1,0 +1,86 @@
+name: Catalog provider checks
+
+on:
+  # Historical RustyPipe diagnostics: manually run for comparison only.
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Run live YouTube AAC range checks (network-dependent)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  catalog:
+    # One runner and one Rust dependency cache for offline, fixed-video and
+    # music-search checks. Avoid duplicate matrix checkouts / 250 MB restores.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: catalog-linux
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Test resolver resource profiler
+        run: python -m unittest discover -s ci -p 'test_profile_catalog.py'
+      - name: Offline catalog regression tests
+        run: cargo test --locked --features catalog --example catalog
+      - name: Build catalog probe once for both live checks
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        run: cargo build --locked --features catalog --example catalog
+      - uses: actions/cache@v5
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        id: botguard-cache
+        with:
+          path: ~/.cargo/bin/rustypipe-botguard
+          key: botguard-${{ runner.os }}-0.1.2
+      - name: Install optional PO-token helper for CI (never shipped)
+        if: ${{ (github.event_name == 'pull_request' || inputs.live) && steps.botguard-cache.outputs.cache-hit != 'true' }}
+        run: cargo install --locked --version 0.1.2 rustypipe-botguard
+      - name: Live fixed-video decoding check
+        id: fixed
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        continue-on-error: true
+        env:
+          VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
+          VELOCE_YOUTUBE_VIDEO_ID: dQw4w9WgXcQ
+          VELOCE_CATALOG_CASE: fixed-video
+        run: python ci/profile_catalog.py ./target/debug/examples/catalog 'YouTube diagnostic'
+      - name: Live YouTube Music search decoding check
+        id: music
+        if: ${{ github.event_name == 'pull_request' || inputs.live }}
+        continue-on-error: true
+        env:
+          VELOCE_BOTGUARD_BIN: /home/runner/.cargo/bin/rustypipe-botguard
+          VELOCE_CATALOG_CASE: music-search
+        run: python ci/profile_catalog.py ./target/debug/examples/catalog 'Beethoven Moonlight Sonata'
+      - name: Record independent live-provider verdicts
+        if: ${{ always() && (github.event_name == 'pull_request' || inputs.live) }}
+        env:
+          FIXED: ${{ steps.fixed.outcome }}
+          MUSIC: ${{ steps.music.outcome }}
+        run: |
+          for case in fixed music; do
+            if [ "$case" = fixed ]; then outcome="$FIXED"; else outcome="$MUSIC"; fi
+            if [ "$outcome" = success ]; then
+              echo "### YouTube $case: PASS" >> "$GITHUB_STEP_SUMMARY"
+              echo "Verified two HTTP 206 ranges and native AAC-to-PCM decoding." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::YouTube $case NOT verified ($outcome); see issue #2."
+              echo "### YouTube $case: UNVERIFIED ($outcome)" >> "$GITHUB_STEP_SUMMARY"
+              echo "Provider errors and CI IP restrictions do not count as passing playback." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

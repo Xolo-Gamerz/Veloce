@@ -1,0 +1,164 @@
+# Veloce
+
+Native Rust playback prototype for Windows x64. See the [development roadmap](ROADMAP.md) and [live issue tracker](https://github.com/Xolo-Gamerz/Veloce/issues/5) for milestone status. Download **veloce-windows-x64** from a successful Windows x64 Actions run and extract `veloce.exe`. Version tags publish the executable to GitHub Releases.
+
+```powershell
+.\veloce.exe play "C:\Music\example.m4a"
+.\veloce.exe play "https://your-server.example/example.wav"
+.\veloce.exe profile "C:\Music\example.m4a" 12
+```
+
+Inputs are local WAV or AAC-LC in MP4/M4A and direct HTTPS URLs with HTTP 206 byte range support. The player uses Rodio, Symphonia and the default Windows output device. One network block is 64 KiB and the player queues up to four quarter-second PCM blocks.
+
+## Automated verification
+
+Run `cargo test --release --locked` for transport and AAC decoding tests. The AAC fixture is a generated quarter-second 440 Hz sine wave at 44.1 kHz.
+
+Windows CI runs the release executable through the decoder and Rodio mixer without a sound device. It exercises local WAV, AAC/M4A and a loopback HTTPS range server for 12 cycles each. It also tests interrupted streaming and executes a temporary SQL schema and query through Windows' winsqlite3.dll. The HTTPS fixture trusts its temporary certificate only on the loopback client.
+
+The Actions summary lists process high-water marks and private commit growth. The playback-traces artifact contains per-cycle readings. The job fails at 90,000,000 bytes for peak working set or peak commit, or over 4,000,000 bytes of private growth from cycle 4 to 12. The growth limit is a regression heuristic. These accelerated runs exclude physical WASAPI playback, desktop graphics and future catalog workloads.
+
+## Catalog feasibility
+
+`cargo run --locked --features catalog --example catalog -- "Beethoven Moonlight Sonata"` runs the optional RustyPipe probe. It searches for an official song, resolves an AAC representation and checks a bounded MP4 range. This network-dependent diagnostic uses RustyPipe's QuickJS dependency and is excluded from the distributed player. The probe now verifies two bounded HTTP 206 ranges and attempts real PCM decoding through Veloce's native HTTPS range reader. RustyPipe can optionally invoke an external `rustypipe-botguard` executable for PO tokens; it is **not bundled** with Veloce. Set `VELOCE_BOTGUARD_BIN` to its executable path when needed. The catalog CI runs offline regression tests, then reports a separate non-gating live smoke verdict; a cloud IP restriction or HTTP 403 is reported as **unverified**, not a pass. The distributed player still accepts direct inputs only.
+
+`veloce device-smoke` opens the default Windows audio output and plays a 250 ms low-volume test tone when an endpoint exists. Hosted CI reports **unverified** if no output device exists. An opened stream alone does not prove audible audio on Windows 10/11 physical speakers; see [#3](https://github.com/Xolo-Gamerz/Veloce/issues/3).
+
+
+## Catalog resource limits and CI speed
+
+Catalog resolution is **optional diagnostic code**, not part of the shipped `veloce.exe`. One RustyPipe client owns metadata lookup and the upstream signature / PO-token logic. Veloce does **not** run a second decipherer or token generator. An external `rustypipe-botguard` helper is needed for some live videos and is never packaged with the native Windows player.
+
+The catalog uses an **in-memory only** cache of at most eight signed HTTPS media tickets (each URL at most 8 KiB). Tickets are kept for at most five minutes, invalidated at least 30 seconds before any `expire` timestamp in the URL, and are evicted on failed playback verification. Entries without an expiry last at most 45 seconds. No signed media URL or token is written to our cache on disk or printed in logs. RustyPipe may separately persist its **non-media** metadata / JavaScript caches.
+
+A green catalog workflow means the **offline unit tests passed**, not that YouTube Music is fully supported. The job reports independent, non-gating live verdicts for a fixed video and a search-selected music track. The catalog workflow uses a single Linux runner, one Cargo cache restore, and Node 24-based `actions/cache@v5`; the Windows workflow builds only code relevant to the distributed executable. Installing Bun or Node is unnecessary for a Rust/Cargo build.
+
+**Limits:** Veloce currently has no GUI/queue/prefetch path to consume the cache across tracks, and the optional Botguard helper has not been included in whole-process Windows resource measurements. General search-selected YouTube Music playback remains blocked by outdated upstream signature extraction on some tracks (issue #2). Do not interpret the cache or fixed-video live pass as a full native-only YouTube integration.
+
+## Native playback queue (Windows .exe)
+
+The shipped executable supports a bounded, **one-track-ahead native queue** using local WAV/M4A or direct HTTPS audio sources:
+
+```powershell
+.\veloce.exe play-queue "C:\Music\first.m4a" "https://your-server.example/second.m4a" "C:\Music\third.wav"
+.\veloce.exe profile-queue "C:\Music\first.m4a" "C:\Music\third.wav"
+```
+
+The queue accepts **1–32 inputs**, opens exactly one upcoming media source on a background thread, and buffers a maximum of one 64 KiB HTTP block for that next source. It does not download complete songs, open multiple audio devices at once, or spawn a second JavaScript / token generator. The queue detects a failed network read after decoding and returns a non-zero process exit code. CI plays a local WAV → loopback HTTPS WAV → AAC sequence and injects an interrupted HTTP-range stream, checking output and the 90 MB process budget. This is a sequential queue, **not gapless playback or catalog-based prefetch**.
+
+**YouTube Music limitation:** The official YouTube API policies do not provide an unrestricted audio-only streaming API. Our optional RustyPipe diagnostic can resolve and decode a fixed video with the separate Botguard helper, but search-selected tracks still fail signature deciphering or CI access controls. The helper is not shipped in `veloce.exe`, and native, reliable YouTube Music playback has **not** been completed. Follow [issue #2](https://github.com/Xolo-Gamerz/Veloce/issues/2) for supported provider options and the remaining blocker.
+
+
+## Lean native provider experiment
+
+The `lean-provider` feature builds a separate experimental example with one reusable blocking HTTP client and bounded JSON parsing (1 MiB API responses, 2 MiB bootstrap, 20 compact search results). It contains no RustyPipe, QuickJS, Botguard, Node.js, WebView or external downloader. The production `veloce.exe` remains unchanged. The rejected heavier `innertube-rs` benchmark now runs only by manual workflow dispatch.
+
+```sh
+cargo test --locked --release --features lean-provider --example lean_catalog
+cargo run --locked --release --features lean-provider --example lean_catalog -- search "Beethoven Moonlight Sonata"
+cargo run --locked --release --features lean-provider --example lean_catalog -- search-play "Beethoven Moonlight Sonata"
+```
+
+The anonymous private Music endpoint is **unsupported and experimental**. It accepts only provider-returned direct, non-DRM AAC HTTPS streams. Cipher-only formats, authentication requirements and HTTP 403/429 are explicit failures; there is no token generator or device-identity rotation. A missing public client-version field can optionally use an explicitly configured `VELOCE_MUSIC_CLIENT_VERSION`; the CI pin is taken from the prior reference library and is not a guarantee of compatibility. Do not distribute an audio-only YouTube integration without appropriate authorization.
+
+The dedicated [lean provider CI](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/lean-provider.yml) gates **40 MB peak RSS** and, on Windows, **65 MB peak commit** using OS-maintained high-water marks, and runs actual AAC fixture decoding and a denied-request test. It reports live metadata and live audio verdicts separately. A green fixture/memory job does not establish live YouTube playback. Integration into the default executable still requires successful live music coverage and a combined application memory benchmark (issue #2).
+
+## Supported direct audio catalogs
+
+Veloce now provides a native manifest-backed provider in the regular executable. Supply your own authorized HTTPS audio URLs (WAV or AAC/M4A, HTTP 206 ranges supported). No browser, account credentials, proxy service, or extractor is required. Example `catalog.json`:
+
+```json
+{"version":1,"tracks":[{"id":"demo","title":"My recording","artist":"Me","url":"https://your-server.example/recording.m4a"}]}
+```
+
+```powershell
+.\\veloce.exe catalog-search catalog.json recording
+.\\veloce.exe play-catalog catalog.json demo
+.\\veloce.exe profile-catalog catalog.json demo
+```
+
+Optional `bitrate` (bits/sec) and `expires_at` (Unix seconds) are supported. Explicit expiry is checked 30 seconds early just before playback; update the manifest to obtain refreshed tickets from your authorized source. Signed URLs must be kept private: the app does not log them or copy them to a new cache. The user-supplied manifest itself may contain secrets. Limit: 512 KiB manifest, 128 records, 20 search results and 32 queued IDs. Catalog playback currently resolves sequentially (not gapless and not catalog prefetch). HTTPS is required outside loopback fixture tests.
+
+Provider contract: `src/providers/mod.rs`; direct manifest adapter: `src/providers/direct.rs`; experimental YouTube catalog/session/protocol/resolver isolated under `src/providers/youtube/`. The legacy RustyPipe and innertube-rs workflows are manual comparisons, not default player dependencies. The daily lean compatibility workflow runs after it is merged to the default branch. Its live verdict remains separate from deterministic build and memory tests. No supported YouTube native audio authorization has been established.
+
+## Built-in open music starter catalog
+
+No manifest setup or account required:
+
+```powershell
+.\veloce.exe music-search piano
+.\veloce.exe music-search Bach
+.\veloce.exe music-play piano
+.\veloce.exe music-play bitpop bach24
+.\veloce.exe music-profile piano
+```
+
+Three CC0 recordings from Wikimedia Commons, with source and author metadata in [assets/open-music.json](assets/open-music.json). The original WAV recordings are streamed over HTTPS in bounded 1 MiB ranges (ordinary direct URLs retain 64 KiB blocks); no files are bundled into the executable. The catalog is intentionally small and does not include arbitrary YouTube songs or mainstream commercial music. The remote provider can be unavailable; live recording acceptance runs separately from offline fixture tests. See #6; #2 remains open for supported YouTube authorization.
+
+## YouTube M1 acceptance (required)
+
+The YouTube-specific CI uses `--require-live`. Its live acceptance fails unless a music search succeeds **and** the search-selected stream yields verified PCM with bounded memory; fixed-video probes, local fixtures and open-music catalogs cannot satisfy this gate. This is the minimum live smoke gate, not complete-track or 30-track coverage. The native player authorization remains blocked by upstream verification (#2). No new unofficial extraction or authorization mechanism is introduced by this change. A supported native stream authorization path remains a prerequisite for shipping YouTube audio.
+
+## Stage 2: user-installed external resolver experiment (current architecture)
+
+This section supersedes older native resolver/required-cloud-live acceptance descriptions above. Native catalog search and StreamResolver are separate. The Windows executable can invoke a separately installed current yt-dlp and optional QuickJS (qjs.exe) for media you have permission to access. No WebView, FFmpeg, Python or QuickJS is linked into Veloce, and no external binaries are shipped. Standard resolver options request direct AAC format 140; no cookies, custom client profiles, plugins, token generation or verification bypass are implemented. Authorization failures remain terminal. Install the tools independently; set VELOCE_YT_DLP and optionally VELOCE_QUICKJS to executable paths if not on PATH.
+
+```powershell
+.\veloce.exe yt-search "search text"
+.\veloce.exe yt-resolve <authorized-video-id>
+.\veloce.exe yt-profile <authorized-video-id>
+.\veloce.exe yt-play <authorized-video-id>
+$env:VELOCE_YOUTUBE_VIDEO_ID = "<authorized-video-id>"
+cargo test --locked --release --test live_resolver -- --ignored --nocapture
+```
+
+Resolver success alone is not audio success. The ignored test runs the full native decode path, requires non-silent PCM, and prints the child job peak commit and player OS memory counters. It is not a complete catalog acceptance test or combined RSS measurement. The 100 MB transient and 30 MB steady-state budgets are **targets, not measurements**. The process is assigned to a Windows kill-on-close job immediately after spawn; this is not an atomic sandbox. Direct manifest playback remains the deterministic HTTP fixture resolver; the regular CI does not call live external sources. The old lean direct diagnostic is manual opt-in. Next-track timed prefetch, combined tree RSS and multi-track live proof remain outstanding. See #2 and the roadmap tracker.
+
+### Play an authorized YouTube link or a search result
+
+```powershell
+.\veloce.exe yt-play "https://music.youtube.com/watch?v=<video-id>"
+.\veloce.exe yt-search "query"
+.\veloce.exe yt-search-play "query" 1
+.\veloce.exe yt-search-profile "query" 1
+```
+
+Search-play selects the explicit 1-based result (1–20); search results can change, so use a known video ID or link when identity matters. Links are reduced to validated video IDs before any subprocess starts; playlists are not expanded. The catalog HTTP client is dropped before resolving audio. The resolver reports its elapsed milliseconds and child job peak commit separately. Live playback requires a user-installed yt-dlp/QuickJS, authorized audio and an available Windows output device; a successful profile verifies decoded PCM, not audible speakers. The opt-in Windows live CI accepts the repository variable `VELOCE_AUTHORIZED_YOUTUBE_ID` for a recording you have permission to stream. It is independent of the release gates and never retries provider denial. Without this variable the live job is skipped, not passed.
+
+### Download the Windows build directly
+
+The Windows x64 workflow uploads `veloce.exe` as a single unarchived artifact (no ZIP extraction). Download it from the successful run's Artifacts section while signed in to GitHub. Playback traces remain a separate ZIP. The historical one-off YouTube experiment still refers to the older archived artifact by run ID; current workflow consumers use `veloce.exe`.
+
+### Full-track acceptance and the 1 MiB provider denial
+
+The desktop test decoded 5,701,632 stereo PCM samples at 44.1 kHz (64.64 seconds), then HTTP 403 at byte 1,048,576. A separate curl request at that offset also received 403 (ticket expiry not excluded). A similar historical provider-side serving limit was reported in https://github.com/philippe44/LMS-YouTube/issues/90; this does not identify the exact client or cause of the desktop failure. Changing the native buffer or retrying a denied request is not a verified remedy. `yt-profile` now requires a finite resolver-reported recording duration and compares it with decoded duration; it prints player memory counters even after media failure. Only a clean full-track decode emits `youtube_full_track=pass`. The historical live experiment is manual-only; the current opt-in Windows live acceptance is preserved. No client overrides, verification bypass, or denial retries are introduced. The full-track provider blocker remains open.
+
+### Explicit authorized download-first experiment
+
+The desktop download of the authorized test recording produced 24,059,904 stereo samples at 44.1 kHz (272.788 seconds), with no FFmpeg and a native player peak working set of 10.28 MB. This proves full-file decoding; it is not proof of incremental streaming. For content you have permission to download, `yt-fetch-profile <id>` and `yt-fetch-play <id>` invoke the ordinary external downloader, wait for a complete M4A, decode locally with the existing native engine, and remove the per-track temporary directory. No automatic fallback on denied direct requests, custom authorization, or credentials. The subprocess has a 120 s timeout, no download/fragment/extractor retries, and a 64 MiB yt-dlp maximum-size setting plus final file size validation (not a hard in-flight disk quota). File cleanup is checked on success and best-effort on error; abrupt termination may leave temporary files. Peak transfer commit and player metrics are reported separately. The offline fixture exercises download success, denial, missing file, duration mismatch, and cleanup; real integrated desktop acceptance is still required. Existing `yt-play` / `yt-profile` remain direct-stream experiments.
+
+### Incremental stdout streaming (current playback experiment)
+
+`yt-play` and `yt-profile` now select the explicit authorized incremental subprocess path, as do search-play/profile. The older independent range transport remains available as `yt-direct-play` and `yt-direct-profile`; `yt-fetch-*` is only a diagnostic full-file alternative, never an automatic fallback. The subprocess uses standard stdout output, direct HTTPS AAC format 140, no retries or custom authorization, and separate bounded stderr metadata. Eight 32 KiB channel slots plus one producer and one reader chunk provide backpressure (320 KiB media chunks, excluding OS pipe, decoder and PCM buffers). No temporary audio files. A non-seekable Rodio/Symphonia decoder requires a streamable M4A layout; arbitrary seeking is unavailable. `yt-stream-probe` decodes one PCM block and cancels the child without claiming full-track success. A 20-second idle read timeout does not expire during normal playback backpressure. Complete acceptance requires subprocess success, expected duration, and clean decode. CI builds a fragmented AAC fixture from the committed tone packets (no FFmpeg dependency) and uses a producer gated on first PCM, plus denial/cancellation tests. Actual upstream pipe playback and combined live memory remain unverified.
+
+### Milestone: real-time benchmark
+
+Run `veloce.exe yt-bench <authorized-id>` for full-track actual Windows device playback and opt-in metrics, or `yt-bench-headless <authorized-id>` for a paced software mixer (no audio device). Both use the same incremental pipe, no media files. JSON lines `bench_resources` and `bench_playback` report 100 ms Windows job process-list working-set/private-memory sampling (summed working sets can double-count shared pages; peaks between samples may be missed), incomplete samples, playback-phase mean, cumulative CPU time and one-logical-core-normalized CPU percentages, first decoded/submitted timestamps, maximum PCM queue depth, and starvation proxy counts. A proxy is an empty Rodio sink before replenishing it, or a >20 ms late block in the paced mixer; it is not a hardware underrun counter. First submitted is not measured speaker latency. CPU/job sampling starts just after spawning the child and stops after playback, before transfer status validation; final full-track marker is required. Headless timing test uses a short real AAC fixture; live RAM/CPU targets require a desktop run. No new runtime dependencies.
+
+#### Real-time failure reporting
+
+Desktop benchmark on the 273 s test recording ended after 141.5 s with generic ResolverFailed, despite earlier successful accelerated decode. The real-time RAM target was not met (109.05 MB sampled combined peak WS; 92.03 MB mean playback WS); native peak WS was 14.66 MB. Cause of incomplete transfer is not yet established. This update preserves the existing streaming policy and adds decoded duration even on failed transfer, pipe byte count/EOF/read-error state, terminal decoder read time, child exit code, and sanitized timeout/incomplete-transfer/connection-loss categories. Paced fixture tests inject mid-track failures and clean premature EOF. No retry after denial, transport override, or larger media buffer is introduced.
+
+### Bounded buffer reliability experiment
+
+The second real-time desktop run decoded 161.727 s before the downloader exited with connection loss. Native pipe error was None; there is no evidence yet that buffering caused the upstream failure. The fixed-slot channel is replaced by an exact byte-bounded FIFO with condition-variable backpressure and explicit cancellation. Set `VELOCE_PIPE_KIB` to 32–2048, in multiples of 32 (default 256); e.g. PowerShell `$env:VELOCE_PIPE_KIB = "1024"`. This caps the compressed queue itself; the producer has one additional 32 KiB chunk and OS pipe/decoder/PCM memory is separate. Playback starts as soon as decodable packets arrive; it does not wait for a full buffer. `bench_transport` reports capacity, high water, bytes received/consumed, completed producer block counts/durations, first stdout byte and EOF timings. Timing starts when the pipe queue is created, slightly after process spawn; it measures local stdout backpressure, not TCP server behavior. A short recording may fit in the bounded queue, but no full-track staging is required or used. No automatic resizing, retries, signed URL changes, or denial fallback. Compare 256, 1024 and 2048 KiB under the same real-time workload; do not infer a reliability fix solely from local tests.
+
+### Playback session milestone
+
+The successful desktop 2 MiB experiment is now the provisional default (override `VELOCE_PIPE_KIB=256` for the earlier budget). This is a policy choice from one successful recording, not a proven universal reliability fix. The 2 MiB cap remains hard. `yt-bench` and `yt-bench-headless` accept up to 32 recordings sequentially, reporting per-track metrics and stopping on failure. Benchmark samples now distinguish playback after the Windows resolver job has no active processes from playback with a live resolver; timestamps are sampled, not exact process exit times.
+
+`veloce.exe yt-session <authorized-id> [more ...]` opens one Windows audio output stream for the queue. Type `pause`, `resume`, `skip`, `status`, or `quit` followed by Enter. Tracks are resolved sequentially and a skipped job is cancelled and reaped before the successor opens. EOF on stdin leaves the queue running. A transfer failure stops the queue; no denial bypass, automatic retry, seek or prefetch yet. Pausing can prolong network backpressure and does not guarantee remote session survival. `yt-session-headless` uses a paced software mixer and is tested in CI on different-length AAC recordings, pause/resume and skip/quit. This does not verify physical Windows output control or long-duration upstream reliability.
+
+### Strict native resumable transport (separate prototype)
+
+`resilient-play <authorized-https-url>` and `resilient-profile <authorized-https-url>` use a separate 64 KiB atomic-range reader. It requires a strong ETag and consistent Content-Range, length and identity; sends If-Range on subsequent requests; never publishes partial blocks. At most two retries per block and 16 per reader, only on transient request/body failures or selected 5xx; 401/403/429, ignored ranges, changed identity and malformed responses terminate. Requests time out after five seconds. Cancellation drops an in-flight async request, checked at 10 ms intervals; the API is tested but not yet wired into the interactive session. `transport-probe` emits exact bytes to stdout for synthetic fixture testing, with metrics on stderr. No disk media staging, no automatic fallback, no YouTube resolver integration or change to the existing yt-* modes. Requires a compatible authorized HTTP source; strong ETag is deliberately mandatory, so many media servers may not qualify. CI injects faults into synthetic 8 MiB responses and verifies SHA-256 plus a real AAC decode. The 64 KiB application block excludes HTTP library and decoder buffering; not a measurement of total RAM. Existing session remains unchanged.
