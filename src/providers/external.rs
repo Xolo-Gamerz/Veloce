@@ -417,10 +417,9 @@ impl PipeAudio {
         }
         let text = std::str::from_utf8(&stderr).map_err(|_| ProviderError::InvalidResponse)?;
         let mut metadata = text.lines().filter_map(|line| line.strip_prefix(PIPE_META));
-        let value: Value = serde_json::from_str(
-            metadata.next().ok_or(ProviderError::InvalidResponse)?,
-        )
-        .map_err(|_| ProviderError::InvalidResponse)?;
+        let value: Value =
+            serde_json::from_str(metadata.next().ok_or(ProviderError::InvalidResponse)?)
+                .map_err(|_| ProviderError::InvalidResponse)?;
         if metadata.next().is_some() {
             return Err(ProviderError::InvalidResponse);
         }
