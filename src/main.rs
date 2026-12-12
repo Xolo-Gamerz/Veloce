@@ -241,7 +241,10 @@ fn play_ticket(ticket: veloce::providers::StreamTicket, block: u64, profile: boo
     ticket.ensure_fresh()?;
     let reader = range::RangeReader::open_with_headers(&ticket.url, block, ticket.headers)
         .map_err(|error| {
-            std::io::Error::new(error.kind(), "could not open authorized catalog audio")
+            std::io::Error::new(
+                error.kind(),
+                format!("could not open authorized catalog audio ({error})"),
+            )
         })?;
     let failure = reader.failure.clone();
     let result = process(reader, profile);

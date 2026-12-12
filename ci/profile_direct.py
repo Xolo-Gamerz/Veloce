@@ -120,6 +120,8 @@ def main():
             denied = run("profile-catalog", str(manifest), "denied")
             if denied.returncode == 0 or len(Media.requests) != count_before + 1:
                 raise RuntimeError("403 must fail after one request")
+            if "HTTP 403" not in denied.stderr:
+                raise RuntimeError("catalog playback lost sanitized HTTP status")
             if "private-denial" in denied.stderr or "private-expiry" in expired.stderr:
                 raise RuntimeError("secret leaked in diagnostics")
             print("direct_catalog=pass wav_tracks=30 aac_tracks=1 later_range=pass expiry=pass denial=pass")

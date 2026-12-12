@@ -51,12 +51,16 @@ impl RangeReader {
         if matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
             builder = builder.no_proxy();
             if let Some(path) = std::env::var_os("VELOCE_LOOPBACK_CA") {
-                let cert = reqwest::Certificate::from_pem(&std::fs::read(path)?)
-                    .map_err(io::Error::other)?;
+                let pem = std::fs::read(path)
+                    .map_err(|_| io::Error::other("could not read fixture CA"))?;
+                let cert = reqwest::Certificate::from_pem(&pem)
+                    .map_err(|_| io::Error::other("invalid fixture CA"))?;
                 builder = builder.add_root_certificate(cert);
             }
         }
-        let client = builder.build().map_err(io::Error::other)?;
+        let client = builder
+            .build()
+            .map_err(|_| io::Error::other("could not initialize HTTP client"))?;
         let mut reader = Self {
             failure: Arc::default(),
             client,
@@ -97,14 +101,14 @@ impl RangeReader {
             .header(ACCEPT_ENCODING, "identity")
             .send()
             .map_err(|error| {
-                let kind = if error.is_timeout() {
-                    io::ErrorKind::TimedOut
+                let (kind, detail) = if error.is_timeout() {
+                    (io::ErrorKind::TimedOut, "media request timed out")
                 } else if error.is_connect() {
-                    io::ErrorKind::ConnectionAborted
+                    (io::ErrorKind::ConnectionAborted, "media connection failed")
                 } else {
-                    io::ErrorKind::Other
+                    (io::ErrorKind::Other, "media HTTP request failed")
                 };
-                io::Error::new(kind, "media request failed")
+                io::Error::new(kind, detail)
             })?;
         if response.status() == reqwest::StatusCode::FORBIDDEN {
             return Err(io::Error::new(
