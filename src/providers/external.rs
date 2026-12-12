@@ -21,12 +21,13 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
-const TEMPLATE: &str = r#"{"url":%(url)j,"format_id":%(format_id)j,"protocol":%(protocol)j,"ext":%(ext)j,"acodec":%(acodec)j,"vcodec":%(vcodec)j,"http_headers":%(http_headers)j}"#;
+const TEMPLATE: &str = r#"{"url":%(url)j,"format_id":%(format_id)j,"protocol":%(protocol)j,"ext":%(ext)j,"acodec":%(acodec)j,"vcodec":%(vcodec)j,"http_headers":%(http_headers)j,"duration":%(duration)j}"#;
 
 pub struct YtDlpCliResolver {
     program: OsString,
     quickjs: OsString,
     pub last_peak_commit: Option<usize>,
+    pub last_duration_secs: Option<f64>,
 }
 
 impl YtDlpCliResolver {
@@ -44,6 +45,7 @@ impl YtDlpCliResolver {
                 .unwrap_or_else(|| OsString::from("yt-dlp.exe")),
             quickjs,
             last_peak_commit: None,
+            last_duration_secs: None,
         }
     }
 }
@@ -51,6 +53,7 @@ impl YtDlpCliResolver {
 impl StreamResolver for YtDlpCliResolver {
     fn resolve(&mut self, id: &str) -> Result<StreamTicket> {
         self.last_peak_commit = None;
+        self.last_duration_secs = None;
         if id.len() != 11
             || !id
                 .bytes()
@@ -76,13 +79,14 @@ impl StreamResolver for YtDlpCliResolver {
         command.arg(format!("https://music.youtube.com/watch?v={id}"));
         let output = execute(command, TIMEOUT)?;
         self.last_peak_commit = Some(output.peak_commit);
-        let ticket = parse_ticket(&output.stdout)?;
+        let (ticket, duration) = parse_ticket(&output.stdout)?;
         ticket.ensure_fresh()?;
+        self.last_duration_secs = Some(duration);
         Ok(ticket)
     }
 }
 
-fn parse_ticket(bytes: &[u8]) -> Result<StreamTicket> {
+fn parse_ticket(bytes: &[u8]) -> Result<(StreamTicket, f64)> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
     if value["format_id"].as_str() != Some("140")
         || value["ext"].as_str() != Some("m4a")
@@ -152,12 +156,19 @@ fn parse_ticket(bytes: &[u8]) -> Result<StreamTicket> {
     } else if !value["http_headers"].is_null() {
         return Err(ProviderError::UnsupportedHeaders);
     }
-    Ok(StreamTicket {
-        url: url.to_string(),
-        bitrate: 0,
-        expires_at,
-        headers,
-    })
+    let duration = value["duration"]
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0)
+        .ok_or(ProviderError::InvalidResponse)?;
+    Ok((
+        StreamTicket {
+            url: url.to_string(),
+            bitrate: 0,
+            expires_at,
+            headers,
+        },
+        duration,
+    ))
 }
 
 struct Output {
@@ -337,13 +348,14 @@ mod tests {
     fn payload() -> Value {
         json!({"url":"https://r1.googlevideo.com/media?expire=4102444800",
             "format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2",
-            "vcodec":"none","http_headers":{"User-Agent":"fixture"}})
+            "vcodec":"none","http_headers":{"User-Agent":"fixture"},"duration":120.0})
     }
 
     #[test]
     fn parses_only_direct_aac_and_safe_headers() {
         let value = payload();
-        let ticket = parse_ticket(value.to_string().as_bytes()).unwrap();
+        let (ticket, duration) = parse_ticket(value.to_string().as_bytes()).unwrap();
+        assert_eq!(duration, 120.0);
         assert_eq!(ticket.expires_at, Some(4102444800));
         assert_eq!(ticket.headers["user-agent"], "fixture");
         ticket.ensure_fresh().unwrap();
@@ -356,6 +368,9 @@ mod tests {
                 json!("https://r1.googlevideo.com/audio?expire=1&expire=2"),
             ),
             ("protocol", json!("m3u8_native")),
+            ("duration", json!(0)),
+            ("duration", json!("NA")),
+            ("duration", json!(86401)),
             ("http_headers", json!({"Cookie":"private"})),
             ("http_headers", json!({"Range":"bytes=0-"})),
         ] {
@@ -368,6 +383,7 @@ mod tests {
         assert_eq!(
             parse_ticket(value.to_string().as_bytes())
                 .unwrap()
+                .0
                 .ensure_fresh(),
             Err(ProviderError::ExpiredTicket)
         );

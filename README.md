@@ -128,3 +128,7 @@ Search-play selects the explicit 1-based result (1–20); search results can cha
 ### Download the Windows build directly
 
 The Windows x64 workflow uploads `veloce.exe` as a single unarchived artifact (no ZIP extraction). Download it from the successful run's Artifacts section while signed in to GitHub. Playback traces remain a separate ZIP. The historical one-off YouTube experiment still refers to the older archived artifact by run ID; current workflow consumers use `veloce.exe`.
+
+### Full-track acceptance and the 1 MiB provider denial
+
+The desktop test decoded 5,701,632 stereo PCM samples at 44.1 kHz (64.64 seconds), then HTTP 403 at byte 1,048,576. A separate curl request at that offset also received 403 (ticket expiry not excluded). A similar historical provider-side serving limit was reported in https://github.com/philippe44/LMS-YouTube/issues/90; this does not identify the exact client or cause of the desktop failure. Changing the native buffer or retrying a denied request is not a verified remedy. `yt-profile` now requires a finite resolver-reported recording duration and compares it with decoded duration; it prints player memory counters even after media failure. Only a clean full-track decode emits `youtube_full_track=pass`. The historical live experiment is manual-only; the current opt-in Windows live acceptance is preserved. No client overrides, verification bypass, or denial retries are introduced. The full-track provider blocker remains open.

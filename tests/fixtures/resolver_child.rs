@@ -10,7 +10,7 @@ fn main() {
     let id = args.last().unwrap().rsplit('=').next().unwrap();
     match id {
         "AAAAAAAAAAA" => println!(
-            r#"{{"url":"https://r1.googlevideo.com/audio?expire=4102444800&signature=private-fixture","format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","http_headers":{{"User-Agent":"fixture"}}}}"#
+            r#"{{"url":"https://r1.googlevideo.com/audio?expire=4102444800&signature=private-fixture","format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120,"http_headers":{{"User-Agent":"fixture"}}}}"#
         ),
         "BBBBBBBBBBB" => {
             eprintln!("ERROR: Sign in to confirm you're not a bot. private-fixture");

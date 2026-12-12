@@ -228,16 +228,31 @@ fn run_youtube(ids: &[String], mode: &str) -> Result<()> {
             println!("resolver=pass format=140; audio=UNVERIFIED");
             return Ok(());
         }
-        play_ticket(ticket, 64 * 1024, profile)?;
-        println!("youtube_track={}", index + 1);
+        let duration = resolver
+            .last_duration_secs
+            .ok_or("missing expected recording duration")?;
+        println!("expected_audio_seconds={duration:.3}");
+        let result = play_ticket_with_duration(ticket, 64 * 1024, profile, Some(duration));
         if profile {
             windows::memory()?;
         }
+        result?;
+        println!("youtube_full_track=pass");
+        println!("youtube_track={}", index + 1);
     }
     Ok(())
 }
 
 fn play_ticket(ticket: veloce::providers::StreamTicket, block: u64, profile: bool) -> Result<()> {
+    play_ticket_with_duration(ticket, block, profile, None)
+}
+
+fn play_ticket_with_duration(
+    ticket: veloce::providers::StreamTicket,
+    block: u64,
+    profile: bool,
+    expected_duration: Option<f64>,
+) -> Result<()> {
     ticket.ensure_fresh()?;
     let reader = range::RangeReader::open_with_headers(&ticket.url, block, ticket.headers)
         .map_err(|error| {
@@ -247,7 +262,7 @@ fn play_ticket(ticket: veloce::providers::StreamTicket, block: u64, profile: boo
             )
         })?;
     let failure = reader.failure.clone();
-    let result = process(reader, profile);
+    let result = process_with_duration(reader, profile, expected_duration);
     if let Some(kind) = failure.get() {
         return Err(format!("catalog media read failed ({kind})").into());
     }
@@ -257,6 +272,14 @@ fn play_ticket(ticket: veloce::providers::StreamTicket, block: u64, profile: boo
 fn process(
     input: impl std::io::Read + std::io::Seek + Send + Sync + 'static,
     profile: bool,
+) -> Result<()> {
+    process_with_duration(input, profile, None)
+}
+
+fn process_with_duration(
+    input: impl std::io::Read + std::io::Seek + Send + Sync + 'static,
+    profile: bool,
+    expected_duration: Option<f64>,
 ) -> Result<()> {
     use rodio::{Decoder, Sink, Source, buffer::SamplesBuffer};
 
@@ -316,5 +339,33 @@ fn process(
     } else {
         sink.sleep_until_end();
     }
+    if let Some(expected) = expected_duration {
+        let decoded = count as f64 / (f64::from(rate) * f64::from(channels));
+        println!("decoded_audio_seconds={decoded:.3}");
+        validate_duration(expected, decoded)?;
+    }
     Ok(())
+}
+
+fn validate_duration(expected: f64, decoded: f64) -> Result<()> {
+    // Small AAC encoder padding and rounded catalog durations are normal.
+    let tolerance = (expected * 0.01).clamp(0.1, 2.0);
+    if !decoded.is_finite() || (expected - decoded).abs() > tolerance {
+        return Err("decoded duration differs from expected recording duration".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::validate_duration;
+
+    #[test]
+    fn rejects_a_minute_of_a_longer_recording() {
+        assert!(validate_duration(596.0, 64.64).is_err());
+        assert!(validate_duration(596.0, 595.5).is_ok());
+        assert!(validate_duration(120.0, 126.0).is_err());
+        assert!(validate_duration(0.5, 0.1).is_err());
+        assert!(validate_duration(120.0, f64::NAN).is_err());
+    }
 }

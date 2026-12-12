@@ -43,7 +43,7 @@ class Media(BaseHTTPRequestHandler):
         match = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
         name = self.path.split("?", 1)[0]
         self.requests.append((name, int(match.group(1)) if match else -1))
-        if name == "/denied":
+        if name == "/denied" or (name == "/mid-denied.wav" and match and int(match.group(1)) >= 1_048_576):
             return self.send_error(403)
         if name not in self.assets or not match:
             return self.send_error(400)
@@ -65,6 +65,7 @@ def main():
     counts = [600_000] + [12_000] * 29
     Media.assets = {f"/tone-{i}.wav": tone(i, count) for i, count in enumerate(counts)}
     Media.assets["/tone.m4a"] = Path("tests/fixtures/tone.m4a").read_bytes()
+    Media.assets["/mid-denied.wav"] = Media.assets["/tone-0.wav"]
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Media) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -79,6 +80,8 @@ def main():
             tracks.extend([
                 {"id": "expired", "title": "Expired", "artist": "Fixture",
                  "url": base + "/expired?ticket=private-expiry", "expires_at": 1},
+                {"id": "mid-denied", "title": "Mid-stream denial", "artist": "Fixture",
+                 "url": base + "/mid-denied.wav?ticket=private-mid-denial"},
                 {"id": "denied", "title": "Denied", "artist": "Fixture",
                  "url": base + "/denied?ticket=private-denial"},
             ])
@@ -124,7 +127,14 @@ def main():
                 raise RuntimeError("catalog playback lost sanitized HTTP status")
             if "private-denial" in denied.stderr or "private-expiry" in expired.stderr:
                 raise RuntimeError("secret leaked in diagnostics")
-            print("direct_catalog=pass wav_tracks=30 aac_tracks=1 later_range=pass expiry=pass denial=pass")
+            mid = run("profile-catalog", str(manifest), "mid-denied")
+            if mid.returncode == 0 or "catalog_track=" in mid.stdout or "HTTP 403" not in mid.stderr:
+                raise RuntimeError("mid-stream denial incorrectly reported success")
+            blocked = [offset for path, offset in Media.requests
+                       if path == "/mid-denied.wav" and offset >= 1_048_576]
+            if blocked != [1_048_576] or "private-mid-denial" in mid.stderr:
+                raise RuntimeError(f"denied request repeated or secret leaked: {blocked}")
+            print("direct_catalog=pass wav_tracks=30 aac_tracks=1 later_range=pass expiry=pass denial=pass mid_denial=pass")
             Path("direct-catalog.log").write_text(output, encoding="utf-8")
         finally:
             server.shutdown()

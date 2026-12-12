@@ -6,9 +6,7 @@
 name: Real YouTube playback experiment
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/live-youtube-check.yml'
+  # Historical artifact only; do not rerun a known provider denial on each PR update.
   workflow_dispatch:
 
 permissions:
