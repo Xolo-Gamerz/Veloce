@@ -173,7 +173,15 @@ fn parse_range(value: &str) -> Option<(u64, u64, u64)> {
 
 impl Read for RangeReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() || self.offset >= self.length.expect("validated length") {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        // A decoder may retry reads after an error. Do not send another HTTP
+        // request after a terminal failure (especially 403 or 429).
+        if let Some(kind) = self.failure.get() {
+            return Err(io::Error::new(*kind, "media reader already failed"));
+        }
+        if self.offset >= self.length.expect("validated length") {
             return Ok(0);
         }
         if self.pending.position() as usize >= self.pending.get_ref().len() {

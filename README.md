@@ -124,3 +124,7 @@ Resolver success alone is not audio success. The ignored test runs the full nati
 ```
 
 Search-play selects the explicit 1-based result (1–20); search results can change, so use a known video ID or link when identity matters. Links are reduced to validated video IDs before any subprocess starts; playlists are not expanded. The catalog HTTP client is dropped before resolving audio. The resolver reports its elapsed milliseconds and child job peak commit separately. Live playback requires a user-installed yt-dlp/QuickJS, authorized audio and an available Windows output device; a successful profile verifies decoded PCM, not audible speakers. The opt-in Windows live CI accepts the repository variable `VELOCE_AUTHORIZED_YOUTUBE_ID` for a recording you have permission to stream. It is independent of the release gates and never retries provider denial. Without this variable the live job is skipped, not passed.
+
+### Download the Windows build directly
+
+The Windows x64 workflow uploads `veloce.exe` as a single unarchived artifact (no ZIP extraction). Download it from the successful run's Artifacts section while signed in to GitHub. Playback traces remain a separate ZIP. The historical one-off YouTube experiment still refers to the older archived artifact by run ID; current workflow consumers use `veloce.exe`.

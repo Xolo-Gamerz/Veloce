@@ -142,3 +142,25 @@ fn does_not_retry_rate_limiting() {
     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     server.join().unwrap();
 }
+
+#[test]
+fn decoder_retries_do_not_repeat_denied_requests() {
+    let (url, server) = fixture(
+        &[
+            "206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nabcde",
+            "403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        ],
+        &["bytes=0-65535", "bytes=3-4"],
+    );
+    let mut reader = RangeReader::open(&url).unwrap();
+    reader.seek(SeekFrom::Start(3)).unwrap();
+    let mut buffer = [0; 2];
+    let first = reader.read(&mut buffer).unwrap_err();
+    assert_eq!(first.kind(), std::io::ErrorKind::PermissionDenied);
+    server.join().unwrap();
+    // The server is closed. A second network request would fail with a
+    // different error kind instead of returning the original denial.
+    let second = reader.read(&mut buffer).unwrap_err();
+    assert_eq!(second.kind(), first.kind());
+    assert_eq!(second.to_string(), "media reader already failed");
+}
