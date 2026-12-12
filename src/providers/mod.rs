@@ -1,5 +1,7 @@
 //! Provider-neutral contract shared by catalog adapters and the audio engine.
 pub mod direct;
+#[cfg(windows)]
+pub mod external;
 #[cfg(feature = "lean-provider")]
 pub mod youtube;
 
@@ -36,6 +38,12 @@ pub enum ProviderError {
     UnsupportedCatalogVersion,
     UnknownTrack,
     ExpiredTicket,
+    ResolverMissing,
+    ResolverTimeout,
+    ResolverFailed,
+    ResolverOutputTooLarge,
+    ResolverProcessControl,
+    UnsupportedHeaders,
 }
 
 impl std::fmt::Display for ProviderError {
@@ -53,9 +61,27 @@ pub struct StreamTicket {
     pub url: String,
     pub bitrate: u64,
     pub expires_at: Option<u64>,
+    pub headers: reqwest::header::HeaderMap,
 }
 
 pub trait MusicProvider {
     fn search(&mut self, query: &str) -> Result<Vec<Track>>;
+}
+
+/// Catalog-independent Stage 2. Implementations must not log stream tickets.
+pub trait StreamResolver {
     fn resolve(&mut self, id: &str) -> Result<StreamTicket>;
+}
+
+impl StreamTicket {
+    pub fn ensure_fresh(&self) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ProviderError::InvalidResponse)?
+            .as_secs();
+        if self.expires_at.is_some_and(|expiry| expiry <= now.saturating_add(30)) {
+            return Err(ProviderError::ExpiredTicket);
+        }
+        Ok(())
+    }
 }

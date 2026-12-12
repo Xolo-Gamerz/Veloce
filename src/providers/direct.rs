@@ -1,6 +1,6 @@
 //! Supported direct audio provider for a user-supplied, authorized catalog.
 //! No upstream account, scraping, auto-discovery, or secret persistence.
-use super::{MusicProvider, ProviderError, Result, StreamTicket, Track};
+use super::{MusicProvider, ProviderError, Result, StreamResolver, StreamTicket, Track};
 use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
@@ -99,6 +99,7 @@ impl DirectProvider {
             url: entry.url.clone(),
             bitrate: entry.bitrate,
             expires_at: entry.expires_at,
+            headers: Default::default(),
         })
     }
 }
@@ -121,7 +122,9 @@ impl MusicProvider for DirectProvider {
             .map(|entry| entry.track.clone())
             .collect())
     }
+}
 
+impl StreamResolver for DirectProvider {
     fn resolve(&mut self, id: &str) -> Result<StreamTicket> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

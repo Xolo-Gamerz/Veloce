@@ -3,7 +3,7 @@ mod range;
 
 use std::error::Error;
 use std::ffi::OsStr;
-use veloce::providers::{MusicProvider, direct::DirectProvider};
+use veloce::providers::{MusicProvider, StreamResolver, direct::DirectProvider};
 #[cfg(windows)]
 mod windows;
 
@@ -21,8 +21,46 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id> [video-id ...]\n       veloce yt-profile <video-id> [video-id ...]";
     let command = args.next();
+    #[cfg(feature = "lean-provider")]
+    if command.as_deref().and_then(OsStr::to_str) == Some("yt-search") {
+        let query = args.next().ok_or("missing query")?;
+        if args.next().is_some() {
+            return Err("yt-search expects one query".into());
+        }
+        let mut catalog = veloce::providers::youtube::LeanProvider::new()?;
+        for track in catalog.search(query.to_str().ok_or("invalid query")?)? {
+            println!("{} | {} | {}", track.id, track.title, track.artist);
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Some(mode @ ("yt-resolve" | "yt-play" | "yt-profile")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        let ids: Vec<_> = args.take(33).collect();
+        if ids.is_empty() || ids.len() > 32 || (mode == "yt-resolve" && ids.len() != 1) {
+            return Err("resolver requires 1-32 IDs (one for yt-resolve)".into());
+        }
+        let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
+        let profile = mode == "yt-profile";
+        for (index, id) in ids.iter().enumerate() {
+            let ticket = resolver.resolve(id.to_str().ok_or("invalid video ID")?)?;
+            println!("resolver_peak_commit={}", resolver.last_peak_commit.unwrap_or(0));
+            ticket.ensure_fresh()?;
+            if mode == "yt-resolve" {
+                println!("resolver=pass format=140; audio=UNVERIFIED");
+                return Ok(());
+            }
+            play_ticket(ticket, 64 * 1024, profile)?;
+            println!("youtube_track={}", index + 1);
+            if profile {
+                windows::memory()?;
+            }
+        }
+        return Ok(());
+    }
     if let Some(
         mode @ ("catalog-search" | "play-catalog" | "profile-catalog" | "music-search"
         | "music-play" | "music-profile"),
@@ -59,20 +97,8 @@ fn run() -> Result<()> {
         for (index, id) in ids.iter().enumerate() {
             let id = id.to_str().ok_or("invalid track ID")?;
             let ticket = provider.resolve(id)?;
-            let reader = if mode.starts_with("music-") {
-                range::RangeReader::open_with_block(&ticket.url, 1024 * 1024)
-            } else {
-                range::RangeReader::open(&ticket.url)
-            }
-            .map_err(|error| {
-                std::io::Error::new(error.kind(), "could not open authorized catalog audio")
-            })?;
-            let failure = reader.failure.clone();
-            let result = process(reader, profile);
-            if let Some(kind) = failure.get() {
-                return Err(format!("catalog media read failed ({kind})").into());
-            }
-            result?;
+            let block = if mode.starts_with("music-") { 1024 * 1024 } else { 64 * 1024 };
+            play_ticket(ticket, block, profile)?;
             println!("catalog_track={}", index + 1);
             #[cfg(windows)]
             if profile {
@@ -164,6 +190,22 @@ fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn play_ticket(
+    ticket: veloce::providers::StreamTicket,
+    block: u64,
+    profile: bool,
+) -> Result<()> {
+    ticket.ensure_fresh()?;
+    let reader = range::RangeReader::open_with_headers(&ticket.url, block, ticket.headers)
+        .map_err(|error| std::io::Error::new(error.kind(), "could not open authorized catalog audio"))?;
+    let failure = reader.failure.clone();
+    let result = process(reader, profile);
+    if let Some(kind) = failure.get() {
+        return Err(format!("catalog media read failed ({kind})").into());
+    }
+    result
 }
 
 fn process(

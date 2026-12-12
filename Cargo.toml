@@ -7,12 +7,13 @@ edition = "2024"
 reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "native-tls"] }
 
 rodio = { version = "=0.21.1", default-features = false, features = ["wav","symphonia-aac","symphonia-isomp4"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_JobObjects","Win32_Security"] }
 
 [target.'cfg(windows)'.dependencies]
 rodio = { version = "=0.21.1", default-features = false, features = ["playback"] }
 
 [features]
+default = ["lean-provider"]
 catalog = ["dep:rustypipe", "dep:tokio"]
 lean-provider = []
 

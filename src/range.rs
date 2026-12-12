@@ -1,5 +1,5 @@
 use reqwest::blocking::Client;
-use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE};
+use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, HeaderMap, RANGE};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -26,6 +26,10 @@ impl RangeReader {
     /// Larger blocks reduce round trips for publicly hosted lossless recordings.
     /// The maximum allocation remains bounded at one MiB plus one byte.
     pub fn open_with_block(url: &str, block: u64) -> io::Result<Self> {
+        Self::open_with_headers(url, block, HeaderMap::new())
+    }
+
+    pub fn open_with_headers(url: &str, block: u64, headers: HeaderMap) -> io::Result<Self> {
         if !(BLOCK..=MAX_BLOCK).contains(&block) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -41,6 +45,7 @@ impl RangeReader {
         }
         let mut builder = Client::builder()
             .user_agent("Veloce/0.1 (https://github.com/Xolo-Gamerz/Veloce)")
+            .default_headers(headers)
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none());
         if matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {

@@ -6,7 +6,7 @@ mod range;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::Duration;
 use veloce::providers::youtube::LeanProvider;
-use veloce::providers::{MusicProvider, ProviderError};
+use veloce::providers::{MusicProvider, ProviderError, StreamResolver};
 
 fn verify(url: &str, require_mid_file: bool) -> Result<(), String> {
     use rodio::{Decoder, Source};
@@ -69,7 +69,7 @@ fn verify(url: &str, require_mid_file: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_and_verify(provider: &mut impl MusicProvider, id: &str) -> Result<(), String> {
+fn resolve_and_verify(provider: &mut impl StreamResolver, id: &str) -> Result<(), String> {
     let ticket = provider.resolve(id).map_err(|error| error.to_string())?;
     println!("direct_audio_bitrate={}", ticket.bitrate);
     verify(&ticket.url, true)

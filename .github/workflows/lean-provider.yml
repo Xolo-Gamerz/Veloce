@@ -14,8 +14,11 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/lean-provider.yml'
   workflow_dispatch:
-  schedule:
-    - cron: '17 3 * * *'
+    inputs:
+      live:
+        description: Require live legacy direct YouTube diagnostics (not external resolver)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,12 +66,17 @@ jobs:
             echo "::error::Unexpected extractor runtime in lean-provider"
             exit 1
           fi
-      - name: Windows YouTube playback acceptance (required)
+      - name: Windows deterministic AAC fixture and memory
         if: runner.os == 'Windows'
-        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe --require-live
-      - name: Linux YouTube playback acceptance (required)
+        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe
+      - name: Linux deterministic AAC fixture and memory
         if: runner.os == 'Linux'
-        run: python ci/profile_lean.py target/release/examples/lean_catalog --require-live
+        run: python ci/profile_lean.py target/release/examples/lean_catalog
+      - name: Explicit live legacy diagnostic
+        if: github.event_name == 'workflow_dispatch' && inputs.live
+        shell: bash
+        run: |
+          python ci/profile_lean.py target/release/examples/lean_catalog${{ runner.os == 'Windows' && '.exe' || '' }} --require-live
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

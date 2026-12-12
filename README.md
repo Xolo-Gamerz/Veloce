@@ -98,3 +98,18 @@ Three CC0 recordings from Wikimedia Commons, with source and author metadata in 
 ## YouTube M1 acceptance (required)
 
 The YouTube-specific CI uses `--require-live`. Its live acceptance fails unless a music search succeeds **and** the search-selected stream yields verified PCM with bounded memory; fixed-video probes, local fixtures and open-music catalogs cannot satisfy this gate. This is the minimum live smoke gate, not complete-track or 30-track coverage. The native player authorization remains blocked by upstream verification (#2). No new unofficial extraction or authorization mechanism is introduced by this change. A supported native stream authorization path remains a prerequisite for shipping YouTube audio.
+
+## Stage 2: user-installed external resolver experiment (current architecture)
+
+This section supersedes older native resolver/required-cloud-live acceptance descriptions above. Native catalog search and StreamResolver are separate. The Windows executable can invoke a separately installed current yt-dlp and optional QuickJS (qjs.exe) for media you have permission to access. No WebView, FFmpeg, Python or QuickJS is linked into Veloce, and no external binaries are shipped. Standard resolver options request direct AAC format 140; no cookies, custom client profiles, plugins, token generation or verification bypass are implemented. Authorization failures remain terminal. Install the tools independently; set VELOCE_YT_DLP and optionally VELOCE_QUICKJS to executable paths if not on PATH.
+
+```powershell
+.\veloce.exe yt-search "search text"
+.\veloce.exe yt-resolve <authorized-video-id>
+.\veloce.exe yt-profile <authorized-video-id>
+.\veloce.exe yt-play <authorized-video-id>
+$env:VELOCE_YOUTUBE_VIDEO_ID = "<authorized-video-id>"
+cargo test --locked --release --test live_resolver -- --ignored --nocapture
+```
+
+Resolver success alone is not audio success. The ignored test runs the full native decode path, requires non-silent PCM, and prints the child job peak commit and player OS memory counters. It is not a complete catalog acceptance test or combined RSS measurement. The 100 MB transient and 30 MB steady-state budgets are **targets, not measurements**. The process is assigned to a Windows kill-on-close job immediately after spawn; this is not an atomic sandbox. Direct manifest playback remains the deterministic HTTP fixture resolver; the regular CI does not call live external sources. The old lean direct diagnostic is manual opt-in. Next-track timed prefetch, combined tree RSS and multi-track live proof remain outstanding. See #2 and the roadmap tracker.

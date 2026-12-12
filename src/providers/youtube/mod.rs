@@ -4,7 +4,7 @@ mod protocol;
 mod resolver;
 mod session;
 
-use super::{MusicProvider, ProviderError, Result, StreamTicket, Track};
+use super::{MusicProvider, ProviderError, Result, StreamResolver, StreamTicket, Track};
 use catalog::{parse_search, valid_id};
 use resolver::select_direct_audio;
 use serde_json::json;
@@ -36,7 +36,9 @@ impl MusicProvider for LeanProvider {
         )?;
         parse_search(&value)
     }
+}
 
+impl StreamResolver for LeanProvider {
     fn resolve(&mut self, id: &str) -> Result<StreamTicket> {
         if !valid_id(id) {
             return Err(ProviderError::InvalidInput);

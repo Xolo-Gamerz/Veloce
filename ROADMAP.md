@@ -31,3 +31,9 @@ Current CI links: [Windows](https://github.com/Xolo-Gamerz/Veloce/actions/workfl
 - #2: YouTube-specific authorized playback remains unresolved; not equivalent to open-music coverage.
 - #3: physical audio endpoint evidence remains required; headless decode is not speaker verification.
 - #4: native UI after core playback acceptance.
+
+## Stage 2 pivot: external resolver experiment
+
+- Catalog search and stream resolution are independent interfaces; the Windows executable can call a user-installed resolver for authorized recordings only.
+- Core CI runs deterministic resolver, AAC/HTTP, queue and memory tests; live YouTube acceptance remains opt-in and UNVERIFIED until real decoded audio passes. The legacy direct endpoint and open-music live probes are manual diagnostics, not M1 acceptance.
+- External executable and runtime are never bundled. One lookup per process, bounded output, 30 s deadline, assigned Windows job cleanup and child job peak commit reporting. No guarantee of sub-100 MB total memory, authorized stream availability or physical endpoint playback yet. Next-track timed prefetch and strict whole-process-tree RSS require follow-up.

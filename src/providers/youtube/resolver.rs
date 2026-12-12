@@ -84,6 +84,7 @@ pub(super) fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
                 url: url.to_owned(),
                 bitrate,
                 expires_at: None,
+                headers: Default::default(),
             });
         }
     }
