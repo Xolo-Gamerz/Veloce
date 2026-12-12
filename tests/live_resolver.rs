@@ -9,16 +9,53 @@ fn external_youtube_audio() {
         .args(["yt-profile", &id])
         .output()
         .unwrap();
-    assert!(result.status.success(), "external live audio resolution/decode failed");
+    assert!(
+        result.status.success(),
+        "external live audio resolution/decode failed"
+    );
     let output = String::from_utf8(result.stdout).unwrap();
     assert!(output.contains("youtube_track=1"));
     assert!(output.contains("samples=") && output.contains("resolver_peak_commit="));
-    let sample_line = output.lines().find(|line| line.starts_with("rate=")).unwrap();
-    let sample_count: u64 = sample_line.split_whitespace()
-        .find_map(|part| part.strip_prefix("samples=")).unwrap().parse().unwrap();
+    let sample_line = output
+        .lines()
+        .find(|line| line.starts_with("rate="))
+        .unwrap();
+    let sample_count: u64 = sample_line
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("samples="))
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(sample_count > 4096);
-    let peak: f32 = sample_line.split_whitespace()
-        .find_map(|part| part.strip_prefix("peak=")).unwrap().parse().unwrap();
+    let peak: f32 = sample_line
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("peak="))
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(peak.is_finite() && peak > 0.000_001);
+    let child_peak: u64 = output
+        .lines()
+        .find_map(|line| line.strip_prefix("resolver_peak_commit="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let player = output
+        .lines()
+        .find(|line| line.starts_with("working_peak="))
+        .unwrap();
+    let player_commit: u64 = player
+        .split_whitespace()
+        .find_map(|part| part.strip_prefix("commit_peak="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(child_peak > 0 && player_commit > 0);
+    // This sum of separate high-water marks is a conservative commit bound,
+    // not a simultaneous measurement or a whole-process-tree RSS measurement.
+    assert!(
+        child_peak + player_commit < 100_000_000,
+        "conservative total commit bound exceeds 100 MB"
+    );
     println!("{output}");
 }

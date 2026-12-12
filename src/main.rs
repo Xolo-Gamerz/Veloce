@@ -47,7 +47,10 @@ fn run() -> Result<()> {
         let profile = mode == "yt-profile";
         for (index, id) in ids.iter().enumerate() {
             let ticket = resolver.resolve(id.to_str().ok_or("invalid video ID")?)?;
-            println!("resolver_peak_commit={}", resolver.last_peak_commit.unwrap_or(0));
+            println!(
+                "resolver_peak_commit={}",
+                resolver.last_peak_commit.unwrap_or(0)
+            );
             ticket.ensure_fresh()?;
             if mode == "yt-resolve" {
                 println!("resolver=pass format=140; audio=UNVERIFIED");
@@ -97,7 +100,11 @@ fn run() -> Result<()> {
         for (index, id) in ids.iter().enumerate() {
             let id = id.to_str().ok_or("invalid track ID")?;
             let ticket = provider.resolve(id)?;
-            let block = if mode.starts_with("music-") { 1024 * 1024 } else { 64 * 1024 };
+            let block = if mode.starts_with("music-") {
+                1024 * 1024
+            } else {
+                64 * 1024
+            };
             play_ticket(ticket, block, profile)?;
             println!("catalog_track={}", index + 1);
             #[cfg(windows)]
@@ -192,14 +199,12 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn play_ticket(
-    ticket: veloce::providers::StreamTicket,
-    block: u64,
-    profile: bool,
-) -> Result<()> {
+fn play_ticket(ticket: veloce::providers::StreamTicket, block: u64, profile: bool) -> Result<()> {
     ticket.ensure_fresh()?;
     let reader = range::RangeReader::open_with_headers(&ticket.url, block, ticket.headers)
-        .map_err(|error| std::io::Error::new(error.kind(), "could not open authorized catalog audio"))?;
+        .map_err(|error| {
+            std::io::Error::new(error.kind(), "could not open authorized catalog audio")
+        })?;
     let failure = reader.failure.clone();
     let result = process(reader, profile);
     if let Some(kind) = failure.get() {

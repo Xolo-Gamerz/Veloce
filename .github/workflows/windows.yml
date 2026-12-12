@@ -62,6 +62,11 @@ jobs:
           cache-on-failure: true
       - name: Release tests and executable
         run: cargo test --release --locked
+      - name: External resolver subprocess contract (offline)
+        run: |
+          rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o target/release/resolver-child.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ci/test_resolver_cli.py target/release/veloce.exe target/release/resolver-child.exe
       - name: Smoke test
         run: |
           ./target/release/veloce.exe --version

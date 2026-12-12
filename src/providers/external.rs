@@ -52,14 +52,23 @@ impl StreamResolver for YtDlpCliResolver {
     fn resolve(&mut self, id: &str) -> Result<StreamTicket> {
         self.last_peak_commit = None;
         if id.len() != 11
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             return Err(ProviderError::InvalidInput);
         }
         let mut command = Command::new(&self.program);
         command.args([
-            "--ignore-config", "--no-plugin-dirs", "--no-remote-components", "--no-cache-dir",
-            "--no-playlist", "--no-warnings", "--no-progress", "--simulate", "--no-js-runtimes",
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-remote-components",
+            "--no-cache-dir",
+            "--no-playlist",
+            "--no-warnings",
+            "--no-progress",
+            "--simulate",
+            "--no-js-runtimes",
             "--js-runtimes",
         ]);
         command.arg(&self.quickjs);
@@ -79,11 +88,15 @@ fn parse_ticket(bytes: &[u8]) -> Result<StreamTicket> {
         || value["ext"].as_str() != Some("m4a")
         || value["protocol"].as_str() != Some("https")
         || value["vcodec"].as_str() != Some("none")
-        || !value["acodec"].as_str().is_some_and(|s| s.starts_with("mp4a"))
+        || !value["acodec"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("mp4a"))
     {
         return Err(ProviderError::NoDirectAudio);
     }
-    let raw = value["url"].as_str().filter(|s| s.len() <= 8192)
+    let raw = value["url"]
+        .as_str()
+        .filter(|s| s.len() <= 8192)
         .ok_or(ProviderError::InvalidResponse)?;
     let url = reqwest::Url::parse(raw).map_err(|_| ProviderError::InvalidResponse)?;
     let host = url.host_str().unwrap_or("");
@@ -113,16 +126,27 @@ fn parse_ticket(bytes: &[u8]) -> Result<StreamTicket> {
         for (key, val) in values {
             let name = HeaderName::from_bytes(key.as_bytes())
                 .map_err(|_| ProviderError::UnsupportedHeaders)?;
-            if !matches!(name.as_str(),
-                "user-agent" | "accept" | "accept-language" | "referer" | "origin"
-                | "sec-fetch-mode" | "sec-fetch-site" | "sec-fetch-dest" | "dnt")
-            {
+            if !matches!(
+                name.as_str(),
+                "user-agent"
+                    | "accept"
+                    | "accept-language"
+                    | "referer"
+                    | "origin"
+                    | "sec-fetch-mode"
+                    | "sec-fetch-site"
+                    | "sec-fetch-dest"
+                    | "dnt"
+            ) {
                 // Never propagate cookies, credentials, range overrides or arbitrary headers.
                 return Err(ProviderError::UnsupportedHeaders);
             }
-            let text = val.as_str().filter(|s| s.len() <= 2048)
+            let text = val
+                .as_str()
+                .filter(|s| s.len() <= 2048)
                 .ok_or(ProviderError::UnsupportedHeaders)?;
-            let header = HeaderValue::from_str(text).map_err(|_| ProviderError::UnsupportedHeaders)?;
+            let header =
+                HeaderValue::from_str(text).map_err(|_| ProviderError::UnsupportedHeaders)?;
             headers.insert(name, header);
         }
     } else if !value["http_headers"].is_null() {
@@ -158,7 +182,8 @@ impl Job {
         // SAFETY: buffer and size match the information class.
         let ok = unsafe {
             SetInformationJobObject(
-                handle, JobObjectExtendedLimitInformation,
+                handle,
+                JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 std::mem::size_of_val(&limits) as u32,
             )
@@ -182,8 +207,10 @@ impl Job {
         // SAFETY: output buffer and information class agree.
         let ok = unsafe {
             QueryInformationJobObject(
-                self.0, JobObjectExtendedLimitInformation,
-                (&raw mut limits).cast(), std::mem::size_of_val(&limits) as u32,
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
                 std::ptr::null_mut(),
             )
         };
@@ -217,7 +244,9 @@ fn drain(mut input: impl Read) -> io::Result<(Vec<u8>, bool)> {
 }
 
 fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
-    let _flight = SINGLE_FLIGHT.lock().map_err(|_| ProviderError::ResolverProcessControl)?;
+    let _flight = SINGLE_FLIGHT
+        .lock()
+        .map_err(|_| ProviderError::ResolverProcessControl)?;
     let job = Job::new()?;
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
@@ -225,10 +254,12 @@ fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| if err.kind() == io::ErrorKind::NotFound {
-            ProviderError::ResolverMissing
-        } else {
-            ProviderError::ResolverFailed
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::NotFound {
+                ProviderError::ResolverMissing
+            } else {
+                ProviderError::ResolverFailed
+            }
         })?;
     if let Err(error) = job.assign(&child) {
         let _ = child.kill();
@@ -239,13 +270,19 @@ fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
     let stderr = child.stderr.take().expect("piped stderr");
     let (out_tx, out_rx) = mpsc::sync_channel(1);
     let (err_tx, err_rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || { let _ = out_tx.send(drain(stdout)); });
-    std::thread::spawn(move || { let _ = err_tx.send(drain(stderr)); });
+    std::thread::spawn(move || {
+        let _ = out_tx.send(drain(stdout));
+    });
+    std::thread::spawn(move || {
+        let _ = err_tx.send(drain(stderr));
+    });
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
             Ok(None) => break Err(ProviderError::ResolverTimeout),
             Err(_) => break Err(ProviderError::ResolverProcessControl),
         }
@@ -257,10 +294,12 @@ fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let stdout = out_rx.recv_timeout(Duration::from_secs(2))
+    let stdout = out_rx
+        .recv_timeout(Duration::from_secs(2))
         .map_err(|_| ProviderError::ResolverProcessControl)?
         .map_err(|_| ProviderError::ResolverFailed)?;
-    let stderr = err_rx.recv_timeout(Duration::from_secs(2))
+    let stderr = err_rx
+        .recv_timeout(Duration::from_secs(2))
         .map_err(|_| ProviderError::ResolverProcessControl)?
         .map_err(|_| ProviderError::ResolverFailed)?;
     let status = status?;
@@ -284,7 +323,10 @@ fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
         }
         return Err(ProviderError::ResolverFailed);
     }
-    Ok(Output { stdout: stdout.0, peak_commit: peak_commit? })
+    Ok(Output {
+        stdout: stdout.0,
+        peak_commit: peak_commit?,
+    })
 }
 
 #[cfg(test)]
@@ -309,7 +351,10 @@ mod tests {
             ("format_id", json!("251")),
             ("url", json!("https://googlevideo.com.evil.test/audio")),
             ("url", json!("http://r1.googlevideo.com/audio")),
-            ("url", json!("https://r1.googlevideo.com/audio?expire=1&expire=2")),
+            (
+                "url",
+                json!("https://r1.googlevideo.com/audio?expire=1&expire=2"),
+            ),
             ("protocol", json!("m3u8_native")),
             ("http_headers", json!({"Cookie":"private"})),
             ("http_headers", json!({"Range":"bytes=0-"})),
@@ -320,8 +365,12 @@ mod tests {
         }
         let mut value = payload();
         value["url"] = json!("https://r1.googlevideo.com/audio?expire=1");
-        assert_eq!(parse_ticket(value.to_string().as_bytes()).unwrap().ensure_fresh(),
-            Err(ProviderError::ExpiredTicket));
+        assert_eq!(
+            parse_ticket(value.to_string().as_bytes())
+                .unwrap()
+                .ensure_fresh(),
+            Err(ProviderError::ExpiredTicket)
+        );
     }
 
     #[test]
@@ -339,11 +388,52 @@ mod tests {
     }
 
     #[test]
+    fn child_exclusive() {
+        let Some(path) = std::env::var_os("VELOCE_TEST_RESOLVER_LOCK") else {
+            return;
+        };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("overlapping resolver subprocesses");
+        std::thread::sleep(Duration::from_millis(200));
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn serializes_concurrent_resolver_calls() {
+        let path = std::env::temp_dir().join(format!(
+            "veloce-resolver-test-{}.lock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        std::thread::scope(|scope| {
+            let launch = || {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .env("VELOCE_TEST_RESOLVER_LOCK", &path)
+                    .args(["--exact", "providers::external::tests::child_exclusive"]);
+                assert!(execute(command, Duration::from_secs(5)).is_ok());
+            };
+            let first = scope.spawn(launch);
+            let second = scope.spawn(launch);
+            first.join().unwrap();
+            second.join().unwrap();
+        });
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn times_out_and_reaps_child() {
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.env("VELOCE_TEST_RESOLVER_SLEEP", "1")
+        command
+            .env("VELOCE_TEST_RESOLVER_SLEEP", "1")
             .args(["--exact", "providers::external::tests::child_sleep"]);
-        assert!(matches!(execute(command, Duration::from_millis(250)),
-            Err(ProviderError::ResolverTimeout)));
+        assert!(matches!(
+            execute(command, Duration::from_millis(250)),
+            Err(ProviderError::ResolverTimeout)
+        ));
     }
 }

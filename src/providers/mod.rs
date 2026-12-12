@@ -79,7 +79,10 @@ impl StreamTicket {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| ProviderError::InvalidResponse)?
             .as_secs();
-        if self.expires_at.is_some_and(|expiry| expiry <= now.saturating_add(30)) {
+        if self
+            .expires_at
+            .is_some_and(|expiry| expiry <= now.saturating_add(30))
+        {
             return Err(ProviderError::ExpiredTicket);
         }
         Ok(())
