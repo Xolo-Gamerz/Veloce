@@ -95,6 +95,11 @@ def probe(binary, label, *args, required=True, denied=False):
 
 
 def main():
+    # Hosted Windows console streams may default to cp1252. Real song titles
+    # and artists can contain any Unicode character; never fail a RAM test
+    # just because printing successfully decoded metadata is not representable.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     binary = Path(sys.argv[1]).resolve()
     live = "--live" in sys.argv[2:]
     probe(binary, "init", "init")
