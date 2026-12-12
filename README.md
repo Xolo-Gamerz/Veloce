@@ -94,3 +94,7 @@ No manifest setup or account required:
 ```
 
 Three CC0 recordings from Wikimedia Commons, with source and author metadata in [assets/open-music.json](assets/open-music.json). The original WAV recordings are streamed over HTTPS in bounded 1 MiB ranges (ordinary direct URLs retain 64 KiB blocks); no files are bundled into the executable. The catalog is intentionally small and does not include arbitrary YouTube songs or mainstream commercial music. The remote provider can be unavailable; live recording acceptance runs separately from offline fixture tests. See #6; #2 remains open for supported YouTube authorization.
+
+## YouTube M1 acceptance (required)
+
+The YouTube-specific CI uses `--require-live`. Its live acceptance fails unless a music search succeeds **and** the search-selected stream yields verified PCM with bounded memory; fixed-video probes, local fixtures and open-music catalogs cannot satisfy this gate. This is the minimum live smoke gate, not complete-track or 30-track coverage. The native player authorization remains blocked by upstream verification (#2). No new unofficial extraction or authorization mechanism is introduced by this change. A supported native stream authorization path remains a prerequisite for shipping YouTube audio.

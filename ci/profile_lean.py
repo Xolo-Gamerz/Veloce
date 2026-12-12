@@ -1,6 +1,7 @@
 """Real AAC fixture, live metadata/stream probes, and exact process peak gates.
 
-Live provider failures are explicitly UNVERIFIED. A resource failure, missing
+Live provider failures are explicitly UNVERIFIED; --require-live fails acceptance.
+A resource failure, missing
 counters, fixture failure or unexpected exit always fails CI.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -94,6 +95,11 @@ def probe(binary, label, *args, required=True, denied=False):
     return verdict.startswith("PASS")
 
 
+def youtube_acceptance(search_ok: bool, search_play_ok: bool) -> bool:
+    """Only real YouTube search-selected audio can satisfy this gate."""
+    return search_ok and search_play_ok
+
+
 def main():
     # Hosted Windows console streams may default to cp1252. Real song titles
     # and artists can contain any Unicode character; never fail a RAM test
@@ -101,7 +107,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     binary = Path(sys.argv[1]).resolve()
-    live = "--live" in sys.argv[2:]
+    require_live = "--require-live" in sys.argv[2:]
+    live = require_live or "--live" in sys.argv[2:]
     probe(binary, "init", "init")
     Fixture.audio = Path("tests/fixtures/tone.m4a").read_bytes()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
@@ -116,18 +123,19 @@ def main():
             thread.join()
 
     if live:
-        results = [
-            probe(binary, "search", "search", "Beethoven Moonlight Sonata", required=False),
-            probe(binary, "fixed", "fixed", "dQw4w9WgXcQ", required=False),
-            probe(binary, "search-play", "search-play", "Beethoven Moonlight Sonata", required=False),
-        ]
-        verdict = "PASS" if all(results) else "UNVERIFIED"
+        search_ok = probe(binary, "search", "search", "Beethoven Moonlight Sonata", required=False)
+        # The fixed-video probe is diagnostic; it is never acceptance evidence.
+        probe(binary, "fixed", "fixed", "dQw4w9WgXcQ", required=False)
+        search_play_ok = probe(binary, "search-play", "search-play", "Beethoven Moonlight Sonata", required=False)
+        verdict = "PASS" if youtube_acceptance(search_ok, search_play_ok) else "UNVERIFIED"
     else:
         verdict = "NOT RUN"
     print(f"live_provider={verdict}")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as stream:
             stream.write(f"\nLive provider verdict: **{verdict}**. Fixture PASS does not imply live playback.\n")
+    if require_live and verdict != "PASS":
+        raise SystemExit("YouTube playback acceptance FAILED: no verified search-selected audio")
 
 
 if __name__ == "__main__":

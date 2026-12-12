@@ -1,5 +1,5 @@
 import unittest
-from profile_lean import COMMIT_LIMIT, RSS_LIMIT, check_memory, counters
+from profile_lean import COMMIT_LIMIT, RSS_LIMIT, check_memory, counters, youtube_acceptance
 
 
 class LeanMemoryTests(unittest.TestCase):
@@ -21,6 +21,12 @@ class LeanMemoryTests(unittest.TestCase):
         ]:
             with self.subTest(text=text, windows=windows), self.assertRaises(RuntimeError):
                 counters(text, windows)
+
+    def test_youtube_requires_search_and_actual_audio(self):
+        self.assertTrue(youtube_acceptance(True, True))
+        for search, audio in [(True, False), (False, True), (False, False)]:
+            with self.subTest(search=search, audio=audio):
+                self.assertFalse(youtube_acceptance(search, audio))
 
     def test_memory_limits_are_strict(self):
         check_memory(RSS_LIMIT - 1, COMMIT_LIMIT - 1)

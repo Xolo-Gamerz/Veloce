@@ -63,12 +63,12 @@ jobs:
             echo "::error::Unexpected extractor runtime in lean-provider"
             exit 1
           fi
-      - name: Windows exact RSS, commit and live verdict
+      - name: Windows YouTube playback acceptance (required)
         if: runner.os == 'Windows'
-        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe --live
-      - name: Linux exact peak RSS and live verdict
+        run: python ci/profile_lean.py target/release/examples/lean_catalog.exe --require-live
+      - name: Linux YouTube playback acceptance (required)
         if: runner.os == 'Linux'
-        run: python ci/profile_lean.py target/release/examples/lean_catalog --live
+        run: python ci/profile_lean.py target/release/examples/lean_catalog --require-live
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
