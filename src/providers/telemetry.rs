@@ -10,7 +10,9 @@ use windows_sys::Win32::System::{
         JobObjectBasicProcessIdList, QueryInformationJobObject,
     },
     ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-    Threading::{GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
+    Threading::{
+        GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    },
 };
 
 const INTERVAL: Duration = Duration::from_millis(100);
@@ -32,7 +34,10 @@ fn memory(handle: HANDLE) -> Option<(u64, u64)> {
 
 fn cpu(handle: HANDLE) -> Option<u64> {
     let (mut created, mut exited, mut kernel, mut user) = (
-        FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
     );
     // SAFETY: each FILETIME is a separate writable output.
     let ok = unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) };
@@ -72,8 +77,11 @@ fn sample(job: &OwnedHandle) -> Sample {
     // SAFETY: the job handle is owned by the sampler; output size matches the class.
     let ok = unsafe {
         QueryInformationJobObject(
-            handle, JobObjectBasicAccountingInformation, (&raw mut accounting).cast(),
-            std::mem::size_of_val(&accounting) as u32, std::ptr::null_mut(),
+            handle,
+            JobObjectBasicAccountingInformation,
+            (&raw mut accounting).cast(),
+            std::mem::size_of_val(&accounting) as u32,
+            std::ptr::null_mut(),
         )
     };
     if ok != 0 {
@@ -81,12 +89,19 @@ fn sample(job: &OwnedHandle) -> Sample {
     } else {
         complete = false;
     }
-    let mut list = ProcessList { assigned: 0, count: 0, ids: [0; 64] };
+    let mut list = ProcessList {
+        assigned: 0,
+        count: 0,
+        ids: [0; 64],
+    };
     // SAFETY: repr(C) matches the variable-size job PID list, including alignment.
     let ok = unsafe {
         QueryInformationJobObject(
-            handle, JobObjectBasicProcessIdList, (&raw mut list).cast(),
-            std::mem::size_of_val(&list) as u32, std::ptr::null_mut(),
+            handle,
+            JobObjectBasicProcessIdList,
+            (&raw mut list).cast(),
+            std::mem::size_of_val(&list) as u32,
+            std::ptr::null_mut(),
         )
     };
     if ok == 0 || list.assigned != list.count || list.count as usize > list.ids.len() {
@@ -94,7 +109,8 @@ fn sample(job: &OwnedHandle) -> Sample {
     } else {
         for &pid in &list.ids[..list.count as usize] {
             // SAFETY: query-only process access, closed after sampling.
-            let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid as u32) };
+            let process =
+                unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid as u32) };
             if process.is_null() {
                 complete = false;
                 continue;
@@ -138,7 +154,9 @@ impl Summary {
         self.max_player_ws = self.max_player_ws.max(s.player_ws);
         self.max_child_ws = self.max_child_ws.max(s.child_ws);
         self.max_total_ws = self.max_total_ws.max(total);
-        self.max_total_private = self.max_total_private.max(s.player_private + s.child_private);
+        self.max_total_private = self
+            .max_total_private
+            .max(s.player_private + s.child_private);
         self.first_cpu.get_or_insert(s.player_cpu);
         self.last_cpu = s.player_cpu;
         self.child_cpu = self.child_cpu.max(s.child_cpu);
@@ -149,24 +167,30 @@ impl Summary {
     }
 
     fn report(&self, wall: f64) {
-        let player_cpu = self.last_cpu.saturating_sub(self.first_cpu.unwrap_or(self.last_cpu)) as f64 / 10_000_000.0;
+        let player_cpu =
+            self.last_cpu
+                .saturating_sub(self.first_cpu.unwrap_or(self.last_cpu)) as f64
+                / 10_000_000.0;
         let child_cpu = self.child_cpu as f64 / 10_000_000.0;
-        println!("bench_resources={}", serde_json::json!({
-            "sample_interval_ms": 100,
-            "samples": self.samples,
-            "incomplete_samples": self.incomplete,
-            "playback_samples": self.playback_samples,
-            "sampled_player_peak_ws": self.max_player_ws,
-            "sampled_resolver_tree_peak_ws": self.max_child_ws,
-            "sampled_combined_peak_ws": self.max_total_ws,
-            "sampled_combined_peak_private": self.max_total_private,
-            "mean_playback_combined_ws": self.sum_playback_ws.checked_div(self.playback_samples),
-            "player_cpu_seconds": player_cpu,
-            "resolver_tree_cpu_seconds": child_cpu,
-            "player_cpu_one_core_percent": 100.0 * player_cpu / wall.max(0.001),
-            "resolver_cpu_one_core_percent": 100.0 * child_cpu / wall.max(0.001),
-            "sample_window_seconds": wall,
-        }));
+        println!(
+            "bench_resources={}",
+            serde_json::json!({
+                "sample_interval_ms": 100,
+                "samples": self.samples,
+                "incomplete_samples": self.incomplete,
+                "playback_samples": self.playback_samples,
+                "sampled_player_peak_ws": self.max_player_ws,
+                "sampled_resolver_tree_peak_ws": self.max_child_ws,
+                "sampled_combined_peak_ws": self.max_total_ws,
+                "sampled_combined_peak_private": self.max_total_private,
+                "mean_playback_combined_ws": self.sum_playback_ws.checked_div(self.playback_samples),
+                "player_cpu_seconds": player_cpu,
+                "resolver_tree_cpu_seconds": child_cpu,
+                "player_cpu_one_core_percent": 100.0 * player_cpu / wall.max(0.001),
+                "resolver_cpu_one_core_percent": 100.0 * child_cpu / wall.max(0.001),
+                "sample_window_seconds": wall,
+            })
+        );
     }
 }
 
@@ -193,7 +217,11 @@ impl Monitor {
             summary.record(sample(&job), flag.load(Ordering::Acquire));
             summary.report(start.elapsed().as_secs_f64());
         });
-        Self { playing, stop, worker: Some(worker) }
+        Self {
+            playing,
+            stop,
+            worker: Some(worker),
+        }
     }
 
     pub fn mark_playing(&self) {
@@ -226,11 +254,23 @@ mod tests {
     fn simultaneous_peak_is_not_sum_of_separate_peaks() {
         let mut summary = Summary::default();
         for (player, child) in [(20, 10), (10, 30)] {
-            summary.record(Sample {
-                player_ws: player, child_ws: child, complete: true, ..Sample::default()
-            }, true);
+            summary.record(
+                Sample {
+                    player_ws: player,
+                    child_ws: child,
+                    complete: true,
+                    ..Sample::default()
+                },
+                true,
+            );
         }
-        summary.record(Sample { player_ws: 999, ..Sample::default() }, true);
+        summary.record(
+            Sample {
+                player_ws: 999,
+                ..Sample::default()
+            },
+            true,
+        );
         assert_eq!(summary.max_total_ws, 40);
         assert_eq!(summary.max_player_ws + summary.max_child_ws, 50);
         assert_eq!(summary.incomplete, 1);

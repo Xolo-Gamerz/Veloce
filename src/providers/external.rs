@@ -387,10 +387,14 @@ impl PipeAudio {
     }
 
     pub fn monitor(&self) -> Result<telemetry::Monitor> {
-        let job = self.job.as_ref().ok_or(ProviderError::ResolverProcessControl)?;
+        let job = self
+            .job
+            .as_ref()
+            .ok_or(ProviderError::ResolverProcessControl)?;
         // SAFETY: the live job owns this handle; the sampler receives a duplicate.
         let borrowed = unsafe { BorrowedHandle::borrow_raw(job.0.cast()) };
-        let owned = borrowed.try_clone_to_owned()
+        let owned = borrowed
+            .try_clone_to_owned()
             .map_err(|_| ProviderError::ResolverProcessControl)?;
         Ok(telemetry::Monitor::start(owned))
     }

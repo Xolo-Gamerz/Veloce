@@ -59,7 +59,8 @@ fn run() -> Result<()> {
     #[cfg(windows)]
     if let Some(
         mode @ ("yt-resolve" | "yt-play" | "yt-profile" | "yt-direct-play" | "yt-direct-profile"
-        | "yt-stream-probe" | "yt-fetch-play" | "yt-fetch-profile" | "yt-bench" | "yt-bench-headless"),
+        | "yt-stream-probe" | "yt-fetch-play" | "yt-fetch-profile" | "yt-bench"
+        | "yt-bench-headless"),
     ) = command.as_deref().and_then(OsStr::to_str)
     {
         let ids: Vec<_> = args
@@ -68,14 +69,20 @@ fn run() -> Result<()> {
             .collect::<std::result::Result<_, _>>()?;
         if ids.is_empty()
             || ids.len() > 32
-            || (matches!(mode, "yt-resolve" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless") && ids.len() != 1)
+            || (matches!(
+                mode,
+                "yt-resolve" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless"
+            ) && ids.len() != 1)
         {
             return Err("resolver requires 1-32 videos (one for yt-resolve)".into());
         }
         if matches!(mode, "yt-fetch-play" | "yt-fetch-profile") {
             return run_youtube_staged(&ids, mode == "yt-fetch-profile");
         }
-        if matches!(mode, "yt-play" | "yt-profile" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless") {
+        if matches!(
+            mode,
+            "yt-play" | "yt-profile" | "yt-stream-probe" | "yt-bench" | "yt-bench-headless"
+        ) {
             return run_youtube_pipe(
                 &ids,
                 !matches!(mode, "yt-play" | "yt-bench"),
@@ -264,7 +271,14 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool, bench: bool) -> 
         let monitor = if bench { Some(pipe.monitor()?) } else { None };
         let mut timing = PlaybackTiming::default();
         if bench {
-            println!("benchmark_mode={}", if profile { "headless-realtime" } else { "windows-device" });
+            println!(
+                "benchmark_mode={}",
+                if profile {
+                    "headless-realtime"
+                } else {
+                    "windows-device"
+                }
+            );
         }
         println!("transport=incremental-pipe");
         let result = rodio::Decoder::builder()
@@ -274,14 +288,20 @@ fn run_youtube_pipe(ids: &[String], profile: bool, probe: bool, bench: bool) -> 
             .build()
             .map_err(|_| "stream is not decodable as forward-only M4A".into())
             .and_then(|source| {
-                render_source_measured(source, profile, probe, || {
-                    println!("first_pcm_ms={}", started.elapsed().as_millis());
-                    println!("first_pcm_before_pipe_eof={}", !reader.producer_eof());
-                    if let Some(monitor) = &monitor {
-                        monitor.mark_playing();
-                    }
-                    let _ = std::io::stdout().flush();
-                }, bench.then_some(&mut timing))
+                render_source_measured(
+                    source,
+                    profile,
+                    probe,
+                    || {
+                        println!("first_pcm_ms={}", started.elapsed().as_millis());
+                        println!("first_pcm_before_pipe_eof={}", !reader.producer_eof());
+                        if let Some(monitor) = &monitor {
+                            monitor.mark_playing();
+                        }
+                        let _ = std::io::stdout().flush();
+                    },
+                    bench.then_some(&mut timing),
+                )
             });
         if let Some(monitor) = monitor {
             monitor.finish();
@@ -409,14 +429,17 @@ struct PlaybackTiming {
 impl PlaybackTiming {
     #[cfg(windows)]
     fn report(&self, start: std::time::Instant, headless: bool) {
-        println!("bench_playback={}", serde_json::json!({
-            "first_decoded_ms": self.first_decoded.map(|t| t.duration_since(start).as_millis()),
-            "first_submitted_ms": self.first_submitted.map(|t| t.duration_since(start).as_millis()),
-            "max_decode_block_ms": self.max_decode_ms,
-            "starvation_proxy_events": self.starvation_events,
-            "max_pcm_queued_blocks": self.max_queued_blocks,
-            "mode": if headless { "paced-mixer" } else { "device-sink" },
-        }));
+        println!(
+            "bench_playback={}",
+            serde_json::json!({
+                "first_decoded_ms": self.first_decoded.map(|t| t.duration_since(start).as_millis()),
+                "first_submitted_ms": self.first_submitted.map(|t| t.duration_since(start).as_millis()),
+                "max_decode_block_ms": self.max_decode_ms,
+                "starvation_proxy_events": self.starvation_events,
+                "max_pcm_queued_blocks": self.max_queued_blocks,
+                "mode": if headless { "paced-mixer" } else { "device-sink" },
+            })
+        );
     }
 }
 
@@ -473,9 +496,10 @@ fn render_source_measured(
             stats.max_decode_ms = stats.max_decode_ms.max(decode_start.elapsed().as_millis());
             if profile {
                 if let Some(first) = stats.first_submitted {
-                    let deadline = first + Duration::from_secs_f64(
-                        count as f64 / (f64::from(rate) * f64::from(channels)),
-                    );
+                    let deadline = first
+                        + Duration::from_secs_f64(
+                            count as f64 / (f64::from(rate) * f64::from(channels)),
+                        );
                     if now > deadline + Duration::from_millis(20) {
                         stats.starvation_events += 1;
                     }
@@ -512,9 +536,8 @@ fn render_source_measured(
     }
     if profile {
         if let Some(first) = timing.and_then(|stats| stats.first_submitted) {
-            let end = first + Duration::from_secs_f64(
-                count as f64 / (f64::from(rate) * f64::from(channels)),
-            );
+            let end = first
+                + Duration::from_secs_f64(count as f64 / (f64::from(rate) * f64::from(channels)));
             std::thread::sleep(end.saturating_duration_since(Instant::now()));
         }
         println!("rate={rate} channels={channels} samples={count} peak={peak:.6}");
