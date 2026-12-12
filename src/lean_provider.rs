@@ -172,10 +172,7 @@ fn transient(error: ProviderError) -> bool {
     )
 }
 
-fn retry_once<T>(
-    mut attempt: impl FnMut() -> Result<T>,
-    pause: impl FnOnce(),
-) -> Result<T> {
+fn retry_once<T>(mut attempt: impl FnMut() -> Result<T>, pause: impl FnOnce()) -> Result<T> {
     match attempt() {
         Err(error) if transient(error) => {
             pause();
@@ -498,18 +495,34 @@ mod tests {
     #[test]
     fn reports_actual_player_status_without_echoing_provider_text() {
         for (status, reason, expected) in [
-            ("LOGIN_REQUIRED", "Sign in to confirm you're not a bot", ProviderError::BotVerificationRequired),
-            ("LOGIN_REQUIRED", "Sign in to confirm your age", ProviderError::AgeVerificationRequired),
+            (
+                "LOGIN_REQUIRED",
+                "Sign in to confirm you're not a bot",
+                ProviderError::BotVerificationRequired,
+            ),
+            (
+                "LOGIN_REQUIRED",
+                "Sign in to confirm your age",
+                ProviderError::AgeVerificationRequired,
+            ),
             ("UNPLAYABLE", "Video unavailable", ProviderError::Unplayable),
-            ("ERROR", "private upstream error", ProviderError::PlayerError),
+            (
+                "ERROR",
+                "private upstream error",
+                ProviderError::PlayerError,
+            ),
             ("LIVE_STREAM_OFFLINE", "", ProviderError::LiveStreamOffline),
             ("NEW_STATUS", "", ProviderError::UnsupportedPlayerStatus),
         ] {
-            let result = check_playability(&json!({"playabilityStatus":{"status":status,"reason":reason}}));
+            let result =
+                check_playability(&json!({"playabilityStatus":{"status":status,"reason":reason}}));
             assert_eq!(result, Err(expected));
             assert!(!expected.to_string().contains("private upstream error"));
         }
-        assert_eq!(check_playability(&json!({})), Err(ProviderError::InvalidResponse));
+        assert_eq!(
+            check_playability(&json!({})),
+            Err(ProviderError::InvalidResponse)
+        );
     }
 
     #[test]
