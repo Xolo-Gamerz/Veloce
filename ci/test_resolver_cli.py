@@ -286,7 +286,46 @@ def main():
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-        print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass")
+        # Cancel a live, stalled producer during decoder initialization.
+        startup_gate = root / "startup.gate"
+        startup_env = dict(session_env, VELOCE_TEST_PIPE_GATE=str(startup_gate))
+        startup_gate.touch()
+        proc, expect, send = interactive(["JJJJJJJJJJJ", "AAAAAAAAAAA"], startup_env)
+        try:
+            expect("session_track_open=1")
+            pid_file = startup_gate.with_suffix(".pid")
+            deadline = time.monotonic() + 5
+            while not pid_file.exists():
+                if time.monotonic() > deadline:
+                    raise RuntimeError("stalled producer never started")
+                time.sleep(0.01)
+            pid = int(pid_file.read_text())
+            start = time.monotonic()
+            send("skip")
+            expect("session_track_skipped=1")
+            if time.monotonic() - start > 3:
+                raise RuntimeError("startup cancellation took too long")
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = kernel.OpenProcess(0x00100000, False, pid)
+            if handle:
+                try:
+                    if kernel.WaitForSingleObject(handle, 0) != 0:
+                        raise RuntimeError("stalled resolver survived cancellation")
+                finally:
+                    kernel.CloseHandle(handle)
+            expect("session_track_open=2")
+            expect("session_first_pcm=pass")
+            send("quit")
+            expect("session_finished completed=0 skipped=1 quit=true")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass startup_cancel=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")
         print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass partial_failure=pass")
     print("incremental_pipe_fixture=PASS early_pcm=pass full_decode=pass denial=pass cancellation=pass")

@@ -36,6 +36,11 @@ fn main() {
         let bytes = std::fs::read(fixture).unwrap();
         let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
         std::fs::write(gate.with_extension("pid"), std::process::id().to_string()).unwrap();
+        if id == "JJJJJJJJJJJ" {
+            // Model a stalled resolver after spawn, before any media arrives.
+            std::thread::sleep(Duration::from_secs(30));
+            std::process::exit(3);
+        }
         let mut out = std::io::stdout().lock();
         let split = bytes.len() / 2;
         out.write_all(&bytes[..split]).unwrap();

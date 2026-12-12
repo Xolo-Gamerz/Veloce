@@ -302,9 +302,9 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
                 let duration = match transfer {
                     Some(result) => result?.0,
                     None => {
-                        return Err(result
-                            .err()
-                            .unwrap_or_else(|| "session ended without transfer completion".into()));
+                        return Err(result.err().unwrap_or_else(|| {
+                            "session ended without transfer completion".into()
+                        }));
                     }
                 };
                 let decoded = result?.ok_or("session ended without PCM")?;
