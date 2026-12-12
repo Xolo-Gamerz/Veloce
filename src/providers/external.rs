@@ -404,10 +404,8 @@ mod tests {
 
     #[test]
     fn serializes_concurrent_resolver_calls() {
-        let path = std::env::temp_dir().join(format!(
-            "veloce-resolver-test-{}.lock",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("veloce-resolver-test-{}.lock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         std::thread::scope(|scope| {
             let launch = || {
