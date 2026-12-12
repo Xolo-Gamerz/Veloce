@@ -24,6 +24,9 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: always
+  # Explicit public WEB_REMIX version from the tested 0.14.1 reference.
+  # Used only when a successful home response lacks a version; not after denial.
+  VELOCE_MUSIC_CLIENT_VERSION: '1.20250219.01.00'
 
 jobs:
   lean:
