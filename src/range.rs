@@ -27,7 +27,10 @@ impl RangeReader {
     /// The maximum allocation remains bounded at one MiB plus one byte.
     pub fn open_with_block(url: &str, block: u64) -> io::Result<Self> {
         if !(BLOCK..=MAX_BLOCK).contains(&block) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid range block size"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid range block size",
+            ));
         }
         let url = reqwest::Url::parse(url).map_err(|_| io::Error::other("invalid media URL"))?;
         // Permit unencrypted HTTP only for local development fixtures.
