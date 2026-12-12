@@ -86,7 +86,9 @@ impl LeanProvider {
             let page = std::str::from_utf8(&bytes).map_err(|_| ProviderError::InvalidResponse)?;
             self.version = Some(find_client_version(page).ok_or(ProviderError::InvalidResponse)?);
         }
-        self.version.as_deref().ok_or(ProviderError::InvalidResponse)
+        self.version
+            .as_deref()
+            .ok_or(ProviderError::InvalidResponse)
     }
 
     fn request(&mut self, endpoint: &str, mut body: Value) -> Result<Value> {
@@ -206,10 +208,12 @@ fn visit(value: &Value, tracks: &mut Vec<Track>, depth: usize) {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let title = bounded_text(
-            &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["text"],
+            &item["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]
+                ["text"],
         );
         let artist = bounded_text(
-            &item["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["text"],
+            &item["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]
+                ["text"],
         );
         if valid_id(id) && !title.is_empty() && !tracks.iter().any(|track| track.id == id) {
             tracks.push(Track {
@@ -285,7 +289,10 @@ fn select_direct_audio(value: &Value) -> Result<StreamTicket> {
         if bitrate == 0 || bitrate > 512_000 {
             continue;
         }
-        if selected.as_ref().is_none_or(|ticket| bitrate > ticket.bitrate) {
+        if selected
+            .as_ref()
+            .is_none_or(|ticket| bitrate > ticket.bitrate)
+        {
             selected = Some(StreamTicket {
                 url: url.to_owned(),
                 bitrate,
@@ -320,7 +327,13 @@ mod tests {
         assert_eq!(results.len(), MAX_TRACKS);
         assert_eq!(results[0].title, "Title");
         assert_eq!(results[0].artist, "Artist");
-        assert_eq!(results.iter().filter(|track| track.id == "AAAAAAAAAAA").count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|track| track.id == "AAAAAAAAAAA")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -334,7 +347,12 @@ mod tests {
             read_bounded(io::Cursor::new(vec![0; 33]), 32).unwrap_err(),
             ProviderError::OversizedResponse
         );
-        assert_eq!(read_bounded(io::Cursor::new(vec![0; 32]), 32).unwrap().len(), 32);
+        assert_eq!(
+            read_bounded(io::Cursor::new(vec![0; 32]), 32)
+                .unwrap()
+                .len(),
+            32
+        );
     }
 
     #[test]
