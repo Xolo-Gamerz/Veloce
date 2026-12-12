@@ -82,7 +82,9 @@ impl PipeAudioReader {
     pub(super) fn push(&self, mut bytes: &[u8]) -> bool {
         let shared = &self.shared;
         let mut state = shared.state.lock().unwrap();
-        state.first_byte.get_or_insert_with(|| shared.started.elapsed());
+        state
+            .first_byte
+            .get_or_insert_with(|| shared.started.elapsed());
         state.received += bytes.len() as u64;
         while !bytes.is_empty() {
             if state.queue.len() == shared.capacity && !state.cancelled {
@@ -164,7 +166,10 @@ impl Read for PipeAudioReader {
                 return Err(io::Error::new(kind, "audio pipe already failed"));
             }
             if state.cancelled {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "audio pipe cancelled"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "audio pipe cancelled",
+                ));
             }
             if !state.queue.is_empty() {
                 let n = output.len().min(state.queue.len());
@@ -187,7 +192,10 @@ impl Read for PipeAudioReader {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 state.read_failure = Some(io::ErrorKind::TimedOut);
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "audio producer idle timeout"));
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "audio producer idle timeout",
+                ));
             }
             state = shared.readable.wait_timeout(state, remaining).unwrap().0;
         }
@@ -202,7 +210,10 @@ impl Seek for PipeAudioReader {
         {
             Ok(state.consumed)
         } else {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "audio pipe is not seekable"))
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "audio pipe is not seekable",
+            ))
         }
     }
 }
@@ -275,7 +286,10 @@ mod tests {
         assert!(reader.push(b"abc"));
         reader.end(Some(io::ErrorKind::ConnectionReset));
         let mut actual = Vec::new();
-        assert_eq!(reader.read_to_end(&mut actual).unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+        assert_eq!(
+            reader.read_to_end(&mut actual).unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
         assert_eq!(actual, b"abc");
         assert!(!reader.producer_eof());
     }

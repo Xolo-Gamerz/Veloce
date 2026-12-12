@@ -19,10 +19,10 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-#[path = "telemetry.rs"]
-mod telemetry;
 #[path = "pipe_buffer.rs"]
 mod pipe_buffer;
+#[path = "telemetry.rs"]
+mod telemetry;
 pub use pipe_buffer::PipeAudioReader;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
@@ -407,8 +407,8 @@ impl YtDlpCliResolver {
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => return Err(ProviderError::InvalidBufferCapacity),
         };
-        let capacity = pipe_buffer::capacity(value.as_deref())
-            .ok_or(ProviderError::InvalidBufferCapacity)?;
+        let capacity =
+            pipe_buffer::capacity(value.as_deref()).ok_or(ProviderError::InvalidBufferCapacity)?;
         let flight = SINGLE_FLIGHT
             .lock()
             .map_err(|_| ProviderError::ResolverProcessControl)?;
