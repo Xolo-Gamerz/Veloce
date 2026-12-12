@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/providers/**'
       - 'src/lib.rs'
+      - 'src/transport.rs'
       - 'src/range.rs'
       - 'src/range_tests.rs'
       - 'examples/lean_catalog.rs'

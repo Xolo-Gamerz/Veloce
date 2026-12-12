@@ -67,6 +67,8 @@ jobs:
           rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o target/release/resolver-child.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/test_resolver_cli.py target/release/veloce.exe target/release/resolver-child.exe
+      - name: Native resumable transport fault injection
+        run: python ci/test_resumable_transport.py target/release/veloce.exe
       - name: Smoke test
         run: |
           ./target/release/veloce.exe --version

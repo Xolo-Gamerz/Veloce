@@ -14,7 +14,7 @@ rodio = { version = "=0.21.1", default-features = false, features = ["playback"]
 
 [features]
 default = ["lean-provider"]
-catalog = ["dep:rustypipe", "dep:tokio"]
+catalog = ["dep:rustypipe"]
 lean-provider = []
 
 [dependencies.rustypipe]
@@ -24,7 +24,6 @@ optional = true
 [dependencies.tokio]
 version = "=1.54.1"
 features = ["rt", "time"]
-optional = true
 
 [[example]]
 name = "catalog"
