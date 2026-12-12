@@ -846,7 +846,10 @@ mod tests {
                 "ERROR: Connection reset by peer",
                 ProviderError::ResolverConnectionLost,
             ),
-            ("ERROR: HTTP Error 403: Forbidden", ProviderError::HttpForbidden),
+            (
+                "ERROR: HTTP Error 403: Forbidden",
+                ProviderError::HttpForbidden,
+            ),
             ("ERROR: unknown failure", ProviderError::ResolverFailed),
         ] {
             assert_eq!(child_error(message.as_bytes()), expected);
