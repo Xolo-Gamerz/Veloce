@@ -19,7 +19,10 @@ pub struct ArtworkCache {
 }
 
 fn valid_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn decode(bytes: Vec<u8>) -> Option<ColorImage> {
@@ -32,8 +35,15 @@ fn decode(bytes: Vec<u8>) -> Option<ColorImage> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(8 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.thumbnail(TEXTURE_EDGE, TEXTURE_EDGE).into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    let rgba = reader
+        .decode()
+        .ok()?
+        .thumbnail(TEXTURE_EDGE, TEXTURE_EDGE)
+        .into_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
 }
 
 fn fetch(id: &str) -> Option<ColorImage> {
@@ -44,13 +54,24 @@ fn fetch(id: &str) -> Option<ColorImage> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(6))
-        .build().ok()?;
-    let response = client.get(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")).send().ok()?;
-    if !response.status().is_success() || response.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+        .build()
+        .ok()?;
+    let response = client
+        .get(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+        .send()
+        .ok()?;
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > MAX_BYTES as u64)
+    {
         return None;
     }
     let mut bytes = Vec::new();
-    response.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
+    response
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
     decode(bytes)
 }
 
@@ -59,10 +80,16 @@ impl ArtworkCache {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok((id, image)) => {
-                    let texture = image.map(|image| ctx.load_texture(format!("cover-{id}"), image, TextureOptions::LINEAR));
+                    let texture = image.map(|image| {
+                        ctx.load_texture(format!("cover-{id}"), image, TextureOptions::LINEAR)
+                    });
                     if self.cached.len() >= MAX_CACHE {
                         // Prefer evicting an image that is not currently visible.
-                        let victim = self.cached.iter().position(|(id, _)| !wanted.contains(id)).unwrap_or(0);
+                        let victim = self
+                            .cached
+                            .iter()
+                            .position(|(id, _)| !wanted.contains(id))
+                            .unwrap_or(0);
                         self.cached.remove(victim);
                     }
                     self.cached.push_back((id, texture));
@@ -72,7 +99,10 @@ impl ArtworkCache {
                 Err(mpsc::TryRecvError::Empty) => return,
             }
         }
-        if let Some(id) = wanted.iter().find(|id| valid_id(id) && !self.cached.iter().any(|(key, _)| key == *id)) {
+        if let Some(id) = wanted
+            .iter()
+            .find(|id| valid_id(id) && !self.cached.iter().any(|(key, _)| key == *id))
+        {
             let id = id.clone();
             let (tx, rx) = mpsc::sync_channel(1);
             self.pending = Some(rx);
@@ -88,8 +118,10 @@ impl ArtworkCache {
     pub fn cover(&self, ui: &mut Ui, id: Option<&str>, size: f32) {
         let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
         let painter = ui.painter();
-        if let Some(texture) = id.and_then(|id| self.cached.iter().find(|(key, _)| key == id))
-            .and_then(|(_, image)| image.as_ref()) {
+        if let Some(texture) = id
+            .and_then(|id| self.cached.iter().find(|(key, _)| key == id))
+            .and_then(|(_, image)| image.as_ref())
+        {
             let dimensions = texture.size_vec2();
             let aspect = dimensions.x / dimensions.y;
             let uv = if aspect > 1.0 {
@@ -128,7 +160,8 @@ mod tests {
         let mut bytes = Vec::new();
         let pixels = vec![160; 480 * 360 * 3];
         image::codecs::jpeg::JpegEncoder::new(&mut bytes)
-            .encode(&pixels, 480, 360, image::ExtendedColorType::Rgb8).unwrap();
+            .encode(&pixels, 480, 360, image::ExtendedColorType::Rgb8)
+            .unwrap();
         let image = decode(bytes).unwrap();
         assert_eq!(image.size, [256, 192]);
     }

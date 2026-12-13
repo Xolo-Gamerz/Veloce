@@ -674,7 +674,8 @@ impl GuiPlayback {
     pub fn command(&self, command: PlaybackCommand) {
         if command == PlaybackCommand::Previous {
             let mut queue = self.queue.lock().unwrap();
-            if queue.accepting && !queue.entries.is_empty() && self.control.action() != Action::Quit {
+            if queue.accepting && !queue.entries.is_empty() && self.control.action() != Action::Quit
+            {
                 let index = queue.previous();
                 if self.control.state.lock().unwrap().track == 0 {
                     queue.current = index;
