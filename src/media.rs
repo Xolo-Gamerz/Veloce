@@ -1,0 +1,192 @@
+//! Source adapters for the single persistent playback engine.
+use crate::queue::MediaInput;
+use std::ffi::OsString;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::{Arc, Mutex, OnceLock};
+use veloce::providers::external::{PipeAudio, PipeAudioReader, YtDlpCliResolver};
+use veloce::transport::{Cancellation, ResumableReader};
+
+pub enum Entry {
+    File(OsString),
+    Http(String),
+    External(String),
+}
+
+impl Entry {
+    pub fn parse(arg: OsString) -> crate::Result<Self> {
+        if let Some(s) = arg.to_str() {
+            if let Some(id) = s.strip_prefix("yt:") {
+                return Ok(Self::External(crate::youtube_input::video_id(id)?));
+            }
+            if s.starts_with("http://") || s.starts_with("https://") {
+                if s.len() > 8192 {
+                    return Err("media URL too long".into());
+                }
+                return Ok(Self::Http(s.to_owned()));
+            }
+            if s.contains("://") {
+                return Err("unsupported media scheme".into());
+            }
+        }
+        if arg.is_empty() {
+            return Err("empty media path".into());
+        }
+        Ok(Self::File(arg))
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::File(_) => "file",
+            Self::Http(_) => "http-range",
+            Self::External(_) => "external-pipe",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Cancel {
+    Token(Cancellation),
+    Pipe(PipeAudioReader),
+}
+
+impl Cancel {
+    pub fn cancel(&self) {
+        match self {
+            Self::Token(token) => token.cancel(),
+            Self::Pipe(reader) => reader.cancel(),
+        }
+    }
+}
+
+struct Local {
+    file: std::fs::File,
+    cancel: Cancellation,
+    failure: Arc<OnceLock<io::ErrorKind>>,
+}
+
+impl Read for Local {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.cancel.check()?;
+        self.file.read(out).inspect_err(|error| {
+            let _ = self.failure.set(error.kind());
+        })
+    }
+}
+
+impl Seek for Local {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.cancel.check()?;
+        self.file.seek(pos).inspect_err(|error| {
+            let _ = self.failure.set(error.kind());
+        })
+    }
+}
+
+struct SharedRange(Arc<Mutex<ResumableReader>>);
+
+impl Read for SharedRange {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().read(out)
+    }
+}
+
+impl Seek for SharedRange {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.lock().unwrap().seek(pos)
+    }
+}
+
+pub struct Prepared {
+    pub reader: Box<dyn MediaInput>,
+    pub seekable: bool,
+    pub hint: Option<&'static str>,
+    pub completion: Completion,
+}
+
+pub enum Completion {
+    File(Arc<OnceLock<io::ErrorKind>>),
+    Http(Arc<Mutex<ResumableReader>>),
+    External(PipeAudio),
+}
+
+pub struct Finished {
+    pub expected_duration: Option<f64>,
+    pub metrics: serde_json::Value,
+}
+
+impl Completion {
+    pub fn finish(&mut self, decoder_ok: bool) -> crate::Result<Finished> {
+        let (duration, metrics) = match self {
+            Self::File(failure) => {
+                if let Some(kind) = failure.get() {
+                    return Err(io::Error::new(*kind, "local media read failed").into());
+                }
+                (None, serde_json::json!({}))
+            }
+            Self::Http(reader) => {
+                let reader = reader.lock().unwrap();
+                if let Some(kind) = reader.failure.get() {
+                    return Err(io::Error::new(*kind, "resumable media read failed").into());
+                }
+                let m = reader.metrics();
+                (None, serde_json::json!({
+                    "requests": m.requests, "retries": m.retries,
+                    "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
+                    "peak_block_bytes": m.peak_block_bytes,
+                }))
+            }
+            Self::External(pipe) => {
+                if !decoder_ok && !pipe.reader().producer_eof() {
+                    return Ok(Finished {
+                        expected_duration: None,
+                        metrics: serde_json::json!({}),
+                    });
+                }
+                let (duration, peak) = pipe.finish()?;
+                (Some(duration), serde_json::json!({"resolver_peak_commit": peak}))
+            }
+        };
+        Ok(Finished { expected_duration: duration, metrics })
+    }
+}
+
+pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
+    let token = Cancellation::default();
+    attach(Cancel::Token(token.clone()));
+    token.check()?;
+    match entry {
+        Entry::File(path) => {
+            let file = std::fs::File::open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err("media path must be a regular file".into());
+            }
+            let failure = Arc::new(OnceLock::new());
+            Ok(Prepared {
+                reader: Box::new(Local { file, cancel: token, failure: failure.clone() }),
+                seekable: true,
+                hint: None,
+                completion: Completion::File(failure),
+            })
+        }
+        Entry::Http(url) => {
+            let reader = Arc::new(Mutex::new(ResumableReader::open(url, token)?));
+            Ok(Prepared {
+                reader: Box::new(SharedRange(reader.clone())),
+                seekable: true,
+                hint: None,
+                completion: Completion::Http(reader),
+            })
+        }
+        Entry::External(id) => {
+            let pipe = YtDlpCliResolver::from_env().stream_authorized_audio(id)?;
+            let reader = pipe.reader();
+            attach(Cancel::Pipe(reader.clone()));
+            Ok(Prepared {
+                reader: Box::new(reader),
+                seekable: false,
+                hint: Some("m4a"),
+                completion: Completion::External(pipe),
+            })
+        }
+    }
+}

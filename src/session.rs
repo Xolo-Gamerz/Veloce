@@ -3,7 +3,9 @@ use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use veloce::providers::external::{PipeAudioReader, YtDlpCliResolver};
+use crate::media::{self, Cancel, Entry};
+use crate::queue::MediaInput;
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Action {
@@ -18,7 +20,9 @@ struct State {
     action: Action,
     paused: bool,
     track: usize,
-    reader: Option<PipeAudioReader>,
+    cancel: Option<Cancel>,
+    decoded_ms: u64,
+    phase: &'static str,
     sink: Option<Arc<Sink>>,
 }
 
@@ -26,6 +30,7 @@ struct State {
 struct Control {
     state: Mutex<State>,
     changed: Condvar,
+    structured: bool,
 }
 
 impl Control {
@@ -36,17 +41,37 @@ impl Control {
         }
         *state = State {
             track,
+            phase: "opening",
             ..State::default()
         };
         true
     }
 
-    fn attach_reader(&self, reader: PipeAudioReader) {
+    fn attach_cancel(&self, cancel: Cancel) {
         let mut state = self.state.lock().unwrap();
         if state.action != Action::Run {
-            reader.cancel();
+            cancel.cancel();
         }
-        state.reader = Some(reader);
+        state.cancel = Some(cancel);
+    }
+
+    fn emit(&self, legacy: String, mut event: Value) {
+        if self.structured {
+            event["version"] = json!(1);
+            println!("{event}");
+        } else {
+            println!("{legacy}");
+        }
+    }
+
+    fn invalid(&self) {
+        self.emit("session_command=invalid".into(), json!({"event":"command_rejected","reason":"invalid_command"}));
+    }
+
+    fn decoded(&self, milliseconds: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.decoded_ms = milliseconds;
+        state.phase = "playing";
     }
 
     fn attach_sink(&self, sink: Arc<Sink>) {
@@ -59,7 +84,7 @@ impl Control {
         state.sink = Some(sink);
     }
 
-    fn command(&self, command: &str) {
+    fn command(&self, command: &str, id: Option<u64>) {
         let mut state = self.state.lock().unwrap();
         match command {
             "quit" | "skip" => {
@@ -72,8 +97,8 @@ impl Control {
                 if let Some(sink) = &state.sink {
                     sink.stop();
                 }
-                if let Some(reader) = &state.reader {
-                    reader.cancel();
+                if let Some(cancel) = &state.cancel {
+                    cancel.cancel();
                 }
             }
             "pause" | "resume" if state.track != 0 && state.action == Action::Run => {
@@ -88,13 +113,15 @@ impl Control {
             }
             "pause" | "resume" | "status" => {}
             _ => {
-                println!("session_command=invalid");
+                self.invalid();
                 return;
             }
         }
-        println!(
-            "session_command={command} track={} paused={} action={:?}",
-            state.track, state.paused, state.action
+        self.emit(
+            format!("session_command={command} track={} paused={} action={:?}", state.track, state.paused, state.action),
+            json!({"event":"command_ack","id":id,"command":command,"track":state.track,
+                "paused":state.paused,"phase":if state.track == 0 {"idle"} else {state.phase},
+                "action":format!("{:?}",state.action).to_lowercase(),"decoded_ms":state.decoded_ms}),
         );
         self.changed.notify_all();
     }
@@ -130,9 +157,11 @@ impl Control {
 
     fn end(&self) -> Action {
         let mut state = self.state.lock().unwrap();
-        state.reader = None;
+        state.cancel = None;
         state.sink = None;
         state.track = 0;
+        state.decoded_ms = 0;
+        state.phase = "idle";
         state.paused = false;
         state.action
     }
@@ -141,7 +170,7 @@ impl Control {
 fn read_commands(control: Arc<Control>) {
     // Bounded line parser: a malformed/long command cannot allocate unbounded RAM.
     let mut input = io::stdin().lock();
-    let mut line = [0; 64];
+    let mut line = [0; 512];
     let mut used = 0;
     let mut overflow = false;
     let mut byte = [0];
@@ -149,13 +178,25 @@ fn read_commands(control: Arc<Control>) {
         if byte[0] == b'\n' {
             if !overflow {
                 if let Ok(command) = std::str::from_utf8(&line[..used]) {
-                    control.command(command.trim());
+                    if control.structured {
+                        match serde_json::from_str::<Value>(command) {
+                            Ok(value) => match (value["cmd"].as_str(), value["id"].as_u64()) {
+                                (Some(cmd), Some(id)) => control.command(cmd, Some(id)),
+                                _ => control.invalid(),
+                            },
+                            Err(_) => control.invalid(),
+                        }
+                    } else {
+                        control.command(command.trim(), None);
+                    }
                     if control.action() == Action::Quit {
                         break;
                     }
+                } else {
+                    control.invalid();
                 }
             } else {
-                println!("session_command=invalid");
+                control.invalid();
             }
             used = 0;
             overflow = false;
@@ -169,16 +210,26 @@ fn read_commands(control: Arc<Control>) {
     // EOF leaves the queue running; a process without stdin is still usable.
 }
 
+struct Decoded {
+    seconds: f64,
+    samples: u64,
+    fingerprint: u64,
+    declared_duration: Option<f64>,
+}
+
 fn play_track(
     control: &Control,
-    reader: PipeAudioReader,
+    reader: Box<dyn MediaInput>,
+    seekable: bool,
+    hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
-) -> crate::Result<Option<f64>> {
-    let mut source = Decoder::builder()
-        .with_data(reader)
-        .with_hint("m4a")
-        .with_seekable(false)
-        .build()?;
+) -> crate::Result<Option<Decoded>> {
+    let mut builder = Decoder::builder().with_data(reader).with_seekable(seekable);
+    if let Some(hint) = hint {
+        builder = builder.with_hint(hint);
+    }
+    let mut source = builder.build()?;
+    let declared_duration = source.total_duration().map(|d| d.as_secs_f64()).filter(|d| *d > 0.0);
     let rate = source.sample_rate();
     let channels = source.channels();
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
@@ -191,6 +242,7 @@ fn play_track(
         control.attach_sink(sink.clone());
     }
     let mut count = 0u64;
+    let mut fingerprint = 0xcbf29ce484222325u64;
     loop {
         if !control.wait_running() {
             return Ok(None);
@@ -207,8 +259,12 @@ fn play_track(
             break;
         }
         let len = samples.len();
-        if samples.iter().any(|s| !s.is_finite()) {
-            return Err("invalid PCM".into());
+        for sample in &samples {
+            if !sample.is_finite() {
+                return Err("invalid PCM".into());
+            }
+            // A deterministic regression fingerprint, not a cryptographic digest.
+            fingerprint = (fingerprint ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
         }
         {
             let state = control.state.lock().unwrap();
@@ -217,10 +273,12 @@ fn play_track(
             }
             sink.append(SamplesBuffer::new(channels, rate, samples));
         }
-        if count == 0 {
-            println!("session_first_pcm=pass");
-        }
+        let first = count == 0;
         count += len as u64;
+        control.decoded((count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64);
+        if first {
+            control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":control.state.lock().unwrap().track,"rate":rate,"channels":channels}));
+        }
         if device.is_none() {
             for _ in 0..len {
                 rendered.next().ok_or("headless mixer stopped early")?;
@@ -245,83 +303,93 @@ fn play_track(
     if count == 0 {
         return Err("no audio decoded".into());
     }
-    Ok(Some(count as f64 / (f64::from(rate) * f64::from(channels))))
+    Ok(Some(Decoded {
+        seconds: count as f64 / (f64::from(rate) * f64::from(channels)),
+        samples: count,
+        fingerprint,
+        declared_duration,
+    }))
+}
+
+fn run_track(control: &Control, entry: &Entry, device: Option<&rodio::mixer::Mixer>) -> crate::Result<Option<(Decoded, media::Finished)>> {
+    let media::Prepared { reader, seekable, hint, mut completion } =
+        media::open(entry, |cancel| control.attach_cancel(cancel))?;
+    let decoded = play_track(control, reader, seekable, hint, device);
+    if control.action() != Action::Run {
+        return Ok(None);
+    }
+    let finished = completion.finish(matches!(&decoded, Ok(Some(_))))?;
+    let Some(decoded) = decoded? else {
+        return Ok(None);
+    };
+    if let Some(duration) = finished.expected_duration.or(decoded.declared_duration) {
+        crate::validate_duration(duration, decoded.seconds)?;
+    }
+    Ok(Some((decoded, finished)))
 }
 
 pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
-    let output = if headless {
-        None
-    } else {
-        Some(OutputStreamBuilder::open_default_stream()?)
-    };
+    let entries: Vec<_> = ids.iter().cloned().map(Entry::External).collect();
+    run_entries(&entries, headless, false)
+}
+
+pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate::Result<()> {
+    let output = if headless { None } else { Some(OutputStreamBuilder::open_default_stream()?) };
     let device = output.as_ref().map(|stream| stream.mixer());
-    let control = Arc::new(Control::default());
+    let control = Arc::new(Control { structured, ..Control::default() });
     let input_control = control.clone();
     std::thread::spawn(move || read_commands(input_control));
-    let resolver = YtDlpCliResolver::from_env();
     let mut completed = 0;
     let mut skipped = 0;
-    println!(
-        "session_ready tracks={} mode={}",
-        ids.len(),
-        if headless { "headless" } else { "device" }
-    );
-    for (index, id) in ids.iter().enumerate() {
-        if !control.begin(index + 1) {
+    let mode = if headless { "headless" } else { "device" };
+    control.emit(format!("session_ready tracks={} mode={mode}", entries.len()), json!({"event":"ready","tracks":entries.len(),"mode":mode}));
+    for (index, entry) in entries.iter().enumerate() {
+        let track = index + 1;
+        if !control.begin(track) {
             break;
         }
         let started = Instant::now();
-        println!("session_track_open={}", index + 1);
-        let mut pipe = resolver.stream_authorized_audio(id)?;
-        let reader = pipe.reader();
-        control.attach_reader(reader.clone());
-        let result = play_track(&control, reader, device);
-        // A command can interrupt decoder probing, active reads or PCM draining.
-        // Never drain a cancelled stream, and never resolve a successor before
-        // the previous job has been killed/reaped.
-        let transfer = if control.action() == Action::Run {
-            match &result {
-                Ok(Some(_)) => Some(pipe.finish()),
-                Err(_) if pipe.reader().producer_eof() => Some(pipe.finish()),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        drop(pipe);
-        match control.end() {
+        control.emit(format!("session_track_open={track}"), json!({"event":"track_open","track":track,"source":entry.kind()}));
+        // The entire source adapter, decoder and sink are dropped before
+        // acknowledging completion or opening another track.
+        let result = run_track(&control, entry, device);
+        let action = control.end();
+        match action {
             Action::Quit => {
-                println!("session_track_cancelled={}", index + 1);
+                control.emit(format!("session_track_cancelled={track}"), json!({"event":"track_cancelled","track":track}));
                 break;
             }
             Action::Skip => {
                 skipped += 1;
-                println!("session_track_skipped={}", index + 1);
+                control.emit(format!("session_track_skipped={track}"), json!({"event":"track_skipped","track":track}));
             }
             Action::Run => {
-                let duration = match transfer {
-                    Some(result) => result?.0,
-                    None => {
-                        return Err(result.err().unwrap_or_else(|| {
-                            "session ended without transfer completion".into()
-                        }));
+                let (decoded, finished) = match result {
+                    Ok(Some(result)) => result,
+                    Ok(None) => return Err("session ended without PCM".into()),
+                    Err(error) => {
+                        let kind = error.downcast_ref::<io::Error>().map(|error| format!("{:?}",error.kind()));
+                        control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"reason":"playback_failed"}));
+                        return if structured { Err("engine track failed".into()) } else { Err(error) };
                     }
                 };
-                let decoded = result?.ok_or("session ended without PCM")?;
-                crate::validate_duration(duration, decoded)?;
                 completed += 1;
-                println!(
-                    "session_track_complete={} decoded_seconds={decoded:.3} wall_ms={}",
-                    index + 1,
-                    started.elapsed().as_millis()
+                let wall_ms = started.elapsed().as_millis();
+                let verified = finished.expected_duration.or(decoded.declared_duration).is_some();
+                control.emit(
+                    format!("session_track_complete={track} decoded_seconds={:.3} wall_ms={wall_ms}",decoded.seconds),
+                    json!({"event":"track_complete","track":track,"decoded_seconds":decoded.seconds,
+                        "samples":decoded.samples,"pcm_fingerprint":format!("{:016x}",decoded.fingerprint),
+                        "duration_verified":verified,"wall_ms":wall_ms,"transport":finished.metrics}),
                 );
             }
         }
+        if structured {
+            control.emit(String::new(), json!({"event":"resources","track":track,"player":crate::windows::snapshot()?}));
+        }
     }
-    println!(
-        "session_finished completed={completed} skipped={skipped} quit={}",
-        control.action() == Action::Quit
-    );
+    let quit = control.action() == Action::Quit;
+    control.emit(format!("session_finished completed={completed} skipped={skipped} quit={quit}"), json!({"event":"finished","completed":completed,"skipped":skipped,"quit":quit}));
     Ok(())
 }
 
@@ -333,16 +401,16 @@ mod tests {
     fn skip_is_track_scoped_but_quit_is_session_scoped() {
         let control = Control::default();
         assert!(control.begin(1));
-        control.command("pause");
+        control.command("pause", None);
         assert!(control.state.lock().unwrap().paused);
-        control.command("resume");
+        control.command("resume", None);
         assert!(control.wait_running());
-        control.command("skip");
+        control.command("skip", None);
         assert!(!control.wait_running());
         assert_eq!(control.end(), Action::Skip);
         assert!(control.begin(2));
         assert!(control.wait_running());
-        control.command("quit");
+        control.command("quit", None);
         assert_eq!(control.end(), Action::Quit);
         assert!(!control.begin(3));
     }

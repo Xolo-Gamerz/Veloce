@@ -2,7 +2,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::{
     ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-    Threading::GetCurrentProcess,
+    Threading::{GetCurrentProcess, GetProcessHandleCount},
 };
 
 #[link(name = "winsqlite3", kind = "raw-dylib")]
@@ -38,6 +38,28 @@ pub fn sqlite_probe() -> super::Result<()> {
     }
     println!("sqlite=ok");
     Ok(())
+}
+
+pub fn snapshot() -> super::Result<serde_json::Value> {
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = std::mem::size_of_val(&counters) as u32;
+    counters.cb = size;
+    let mut handles = 0u32;
+    // SAFETY: both output buffers are valid and GetCurrentProcess is a pseudo-handle.
+    let ok = unsafe {
+        let process = GetCurrentProcess();
+        K32GetProcessMemoryInfo(process, (&raw mut counters).cast(), size) != 0
+            && GetProcessHandleCount(process, &mut handles) != 0
+    };
+    if !ok {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(serde_json::json!({
+        "working_set_bytes": counters.WorkingSetSize,
+        "private_bytes": counters.PrivateUsage,
+        "peak_working_set_bytes": counters.PeakWorkingSetSize,
+        "handles": handles,
+    }))
 }
 
 pub fn memory() -> super::Result<()> {

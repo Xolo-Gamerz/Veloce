@@ -1,6 +1,8 @@
 mod queue;
 mod range;
 #[cfg(windows)]
+mod media;
+#[cfg(windows)]
 mod session;
 #[cfg(any(windows, test))]
 mod youtube_input;
@@ -25,8 +27,21 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
+    #[cfg(windows)]
+    if let Some(mode @ ("engine" | "engine-headless")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        let entries = args
+            .take(33)
+            .map(media::Entry::parse)
+            .collect::<Result<Vec<_>>>()?;
+        if entries.is_empty() || entries.len() > 32 {
+            return Err("engine requires 1-32 media sources".into());
+        }
+        return session::run_entries(&entries, mode == "engine-headless", true);
+    }
     if let Some(mode @ ("resilient-play" | "resilient-profile" | "transport-probe")) =
         command.as_deref().and_then(OsStr::to_str)
     {

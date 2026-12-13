@@ -24,7 +24,7 @@ impl Cancellation {
         self.0.store(true, Ordering::Release);
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub fn check(&self) -> io::Result<()> {
         if self.0.load(Ordering::Acquire) {
             Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,

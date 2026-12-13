@@ -299,6 +299,7 @@ pub struct PipeAudio {
     job: Option<Job>,
     reader: PipeAudioReader,
     stderr: mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
+    workers: [Option<std::thread::JoinHandle<()>>; 2],
     _flight: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -388,6 +389,11 @@ impl Drop for PipeAudio {
         drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        for worker in &mut self.workers {
+            if let Some(worker) = worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 }
 
@@ -470,7 +476,7 @@ impl YtDlpCliResolver {
         let (err_tx, err_rx) = mpsc::sync_channel(1);
         let reader = PipeAudioReader::new(capacity);
         let producer = reader.clone();
-        std::thread::spawn(move || {
+        let stdout_worker = std::thread::spawn(move || {
             let mut bytes = vec![0; pipe_buffer::CHUNK];
             loop {
                 match stdout.read(&mut bytes) {
@@ -490,7 +496,7 @@ impl YtDlpCliResolver {
                 }
             }
         });
-        std::thread::spawn(move || {
+        let stderr_worker = std::thread::spawn(move || {
             let _ = err_tx.send(drain(stderr));
         });
         Ok(PipeAudio {
@@ -498,6 +504,7 @@ impl YtDlpCliResolver {
             job: Some(job),
             reader,
             stderr: err_rx,
+            workers: [Some(stdout_worker), Some(stderr_worker)],
             _flight: flight,
         })
     }
