@@ -75,6 +75,10 @@ impl PipeAudioReader {
         }
     }
 
+    pub(super) fn queued_bytes(&self) -> usize {
+        self.shared.state.lock().unwrap().queue.len()
+    }
+
     pub(super) fn is_cancelled(&self) -> bool {
         self.shared.state.lock().unwrap().cancelled
     }

@@ -360,6 +360,33 @@ def main():
                 assert not report["success"] and "youtube_full_track=pass" not in recovered.stdout, recovered
                 assert "private-fixture" not in recovered.stderr
                 assert report["published_bytes"] == media.stat().st_size // 2, report
+        fault_gate = root / "fault.gate"
+        fault_gate.touch()
+        fault_env = dict(bench_env, VELOCE_TEST_PIPE_GATE=str(fault_gate))
+        fault_offset = media.stat().st_size // 3
+        injected = subprocess.run([binary, "yt-recover-bench-headless", "QQQQQQQQQQQ",
+                                   "--fault-after-bytes", str(fault_offset)],
+                                  env=fault_env, capture_output=True, text=True, timeout=25)
+        assert injected.returncode == 0 and "youtube_full_track=pass" in injected.stdout, injected
+        report = json.loads(next(line.split("=", 1)[1] for line in injected.stdout.splitlines()
+                                 if line.startswith("bench_recovery=")))
+        resources = json.loads(next(line.split("=", 1)[1] for line in injected.stdout.splitlines()
+                                    if line.startswith("bench_resources=")))
+        assert report["attempts"] == 2 and report["fault_injected"] and report["verified_prefix"], report
+        assert report["replayed_prefix_bytes"] == fault_offset and report["published_bytes"] == media.stat().st_size, report
+        assert report["recovery_ms"] is not None and report["queued_bytes_at_fault"] <= 2097152, report
+        assert resources["samples"] > 0 and resources["sampled_resolver_tree_peak_ws"] > 0, resources
+        assert resources["sampled_combined_peak_ws"] >= resources["sampled_player_peak_ws"], resources
+        assert resources["post_resolver_exit_playback_samples"] > 0, resources
+        assert int(fault_gate.with_suffix(".attempt").read_text()) == 2
+        # A normal completion before the requested injection must not be
+        # falsely advertised as a successful recovery exercise.
+        missed = subprocess.run([binary, "yt-recover-bench-headless", "AAAAAAAAAAA",
+                                 "--fault-after-bytes", str(media.stat().st_size + 1)],
+                                env=fault_env, capture_output=True, text=True, timeout=15)
+        assert missed.returncode != 0 and "FaultInjectionNotReached" in missed.stderr, missed
+        assert "youtube_full_track=pass" not in missed.stdout
+        print("injected_recovery_fixture=PASS exact_offset=pass process_restart=pass telemetry=pass missed_fault=pass")
         print("prefix_recovery_fixture=PASS exact_prefix=pass mismatch=pass denial=pass short_replay=pass retry_bound=pass")
         print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass startup_cancel=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")

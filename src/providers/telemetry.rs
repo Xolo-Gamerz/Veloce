@@ -1,7 +1,7 @@
 //! Opt-in process-tree sampling. Working sets are summed, not unique physical pages.
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::{
@@ -57,8 +57,7 @@ struct Sample {
     tree_empty: bool,
 }
 
-fn sample(job: &OwnedHandle) -> Sample {
-    let handle = job.as_raw_handle().cast();
+fn sample_player() -> Sample {
     // SAFETY: pseudo-handle belongs to this process.
     let own = unsafe { GetCurrentProcess() };
     let mut result = Sample::default();
@@ -74,6 +73,14 @@ fn sample(job: &OwnedHandle) -> Sample {
     } else {
         complete = false;
     }
+    result.complete = complete;
+    result
+}
+
+fn sample(job: &OwnedHandle) -> Sample {
+    let handle = job.as_raw_handle().cast();
+    let mut result = sample_player();
+    let mut complete = result.complete;
     let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     // SAFETY: the job handle is owned by the sampler; output size matches the class.
     let ok = unsafe {
@@ -128,6 +135,38 @@ fn sample(job: &OwnedHandle) -> Sample {
     result.tree_empty = complete && list.count == 0 && accounting.ActiveProcesses == 0;
     result.complete = complete;
     result
+}
+
+/// At most two sequential jobs; retain accounting handles after termination
+/// so cumulative child CPU includes both attempts. Job owners explicitly kill.
+#[derive(Default)]
+pub(super) struct RecoveryJobs {
+    jobs: Vec<OwnedHandle>,
+    done: bool,
+}
+
+impl RecoveryJobs {
+    pub(super) fn add(&mut self, job: OwnedHandle) {
+        self.jobs.push(job);
+    }
+
+    pub(super) fn done(&mut self) {
+        self.done = true;
+    }
+
+    fn sample(&self) -> Sample {
+        let mut total = sample_player();
+        total.tree_empty = self.done && !self.jobs.is_empty();
+        for job in &self.jobs {
+            let s = sample(job);
+            total.child_ws += s.child_ws;
+            total.child_private += s.child_private;
+            total.child_cpu += s.child_cpu;
+            total.complete &= s.complete;
+            total.tree_empty &= s.tree_empty;
+        }
+        total
+    }
 }
 
 #[derive(Default)]
@@ -221,6 +260,14 @@ pub struct Monitor {
 
 impl Monitor {
     pub(super) fn start(job: OwnedHandle) -> Self {
+        Self::start_with(move || sample(&job))
+    }
+
+    pub(super) fn start_recovery(jobs: Arc<Mutex<RecoveryJobs>>) -> Self {
+        Self::start_with(move || jobs.lock().unwrap().sample())
+    }
+
+    fn start_with(sampler: impl Fn() -> Sample + Send + 'static) -> Self {
         let playing = Arc::new(AtomicBool::new(false));
         let flag = playing.clone();
         let (stop, rx) = mpsc::channel();
@@ -229,7 +276,7 @@ impl Monitor {
             let mut summary = Summary::default();
             loop {
                 summary.record(
-                    sample(&job),
+                    sampler(),
                     flag.load(Ordering::Acquire),
                     start.elapsed().as_millis(),
                 );
@@ -238,7 +285,7 @@ impl Monitor {
                 }
             }
             summary.record(
-                sample(&job),
+                sampler(),
                 flag.load(Ordering::Acquire),
                 start.elapsed().as_millis(),
             );

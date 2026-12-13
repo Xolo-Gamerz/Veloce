@@ -50,6 +50,8 @@ pub enum ProviderError {
     ReplayPrefixMismatch,
     ReplayPrefixIncomplete,
     ReplayMetadataMismatch,
+    FaultInjectionNotReached,
+    FaultInjectionFailed,
     ResolverExited(i32),
     ResolverOutputTooLarge,
     ResolverProcessControl,

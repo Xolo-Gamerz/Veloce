@@ -43,6 +43,21 @@ fn main() {
         }
         let mut out = std::io::stdout().lock();
         let split = bytes.len() / 2;
+        if id == "QQQQQQQQQQQ" {
+            let marker = gate.with_extension("attempt");
+            let count: u32 = std::fs::read_to_string(&marker).ok()
+                .and_then(|s| s.parse().ok()).unwrap_or(0) + 1;
+            std::fs::write(marker, count.to_string()).unwrap();
+            if count == 1 {
+                out.write_all(&bytes[..split]).unwrap();
+                out.flush().unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                std::process::exit(3);
+            }
+            out.write_all(&bytes).unwrap();
+            out.flush().unwrap();
+            return;
+        }
         if matches!(id, "LLLLLLLLLLL" | "MMMMMMMMMMM" | "NNNNNNNNNNN" | "OOOOOOOOOOO" | "PPPPPPPPPPP") {
             let marker = gate.with_extension("attempt");
             let count: u32 = std::fs::read_to_string(&marker).ok()

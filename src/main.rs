@@ -27,7 +27,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url>\n       veloce yt-recover-bench-headless <authorized-video-id-or-url>\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(windows)]
     if let Some(mode @ ("engine" | "engine-headless")) = command.as_deref().and_then(OsStr::to_str)
@@ -106,10 +106,18 @@ fn run() -> Result<()> {
     {
         let id = args.next().ok_or("missing authorized recording ID")?;
         let id = youtube_input::video_id(id.to_str().unwrap_or_default())?;
+        let fault = match args.next() {
+            None => None,
+            Some(flag) if flag == "--fault-after-bytes" => {
+                let value = args.next().ok_or("missing fault byte offset")?;
+                Some(value.to_str().ok_or("invalid fault byte offset")?.parse::<u64>()?)
+            }
+            _ => return Err("expected --fault-after-bytes N".into()),
+        };
         if args.next().is_some() {
-            return Err("recovery benchmark expects one recording".into());
+            return Err("unexpected recovery benchmark argument".into());
         }
-        return run_recovery_bench(&id, mode == "yt-recover-bench-headless");
+        return run_recovery_bench(&id, mode == "yt-recover-bench-headless", fault);
     }
     #[cfg(windows)]
     if let Some(
@@ -324,9 +332,9 @@ fn run_youtube(ids: &[String], mode: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_recovery_bench(id: &str, headless: bool) -> Result<()> {
+fn run_recovery_bench(id: &str, headless: bool, fault: Option<u64>) -> Result<()> {
     let started = std::time::Instant::now();
-    let mut pipe = veloce::providers::external::RecoveringAudio::open(id)?;
+    let mut pipe = veloce::providers::external::RecoveringAudio::open(id, fault)?;
     let reader = pipe.reader();
     let mut timing = PlaybackTiming::default();
     println!("transport=experimental-prefix-recovery");
@@ -344,6 +352,7 @@ fn run_recovery_bench(id: &str, headless: bool) -> Result<()> {
                 || {
                     println!("first_pcm_ms={}", started.elapsed().as_millis());
                     println!("first_pcm_before_pipe_eof={}", !reader.producer_eof());
+                    pipe.mark_playing();
                 },
                 Some(&mut timing),
             )

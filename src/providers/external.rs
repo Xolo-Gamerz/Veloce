@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -30,6 +30,7 @@ pub use recovery::RecoveringAudio;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
+const INJECTED_EXIT: u32 = 0x5645;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
@@ -313,17 +314,20 @@ impl PipeAudio {
         self.reader.clone()
     }
 
-    pub fn monitor(&self) -> Result<telemetry::Monitor> {
+    fn duplicate_job(&self) -> Result<std::os::windows::io::OwnedHandle> {
         let job = self
             .job
             .as_ref()
             .ok_or(ProviderError::ResolverProcessControl)?;
         // SAFETY: the live job owns this handle; the sampler receives a duplicate.
         let borrowed = unsafe { BorrowedHandle::borrow_raw(job.0.cast()) };
-        let owned = borrowed
+        borrowed
             .try_clone_to_owned()
-            .map_err(|_| ProviderError::ResolverProcessControl)?;
-        Ok(telemetry::Monitor::start(owned))
+            .map_err(|_| ProviderError::ResolverProcessControl)
+    }
+
+    pub fn monitor(&self) -> Result<telemetry::Monitor> {
+        Ok(telemetry::Monitor::start(self.duplicate_job()?))
     }
 
     pub fn finish(&mut self) -> Result<(f64, usize)> {
@@ -339,6 +343,24 @@ impl PipeAudio {
                 ProviderError::MediaPipeReadFailed
             });
         }
+        self.finish_child(false)
+    }
+
+    // Explicit benchmark fault, never selected by normal playback. Do not
+    // simulate a network error by misclassifying an actual child failure.
+    fn inject_fault(&mut self) -> Result<(f64, usize)> {
+        match self.child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(ProviderError::FaultInjectionNotReached),
+            Err(_) => return Err(ProviderError::ResolverProcessControl),
+        }
+        self.reader.cancel();
+        self.job.as_ref().ok_or(ProviderError::ResolverProcessControl)?
+            .terminate(INJECTED_EXIT)?;
+        self.finish_child(true)
+    }
+
+    fn finish_child(&mut self, injected: bool) -> Result<(f64, usize)> {
         let start = Instant::now();
         let status = loop {
             match self.child.try_wait() {
@@ -366,7 +388,20 @@ impl PipeAudio {
             return Err(ProviderError::ResolverOutputTooLarge);
         }
         self.observed_duration = pipe_duration(&stderr).ok();
-        if !status.success() {
+        if injected {
+            let reason = child_error(&stderr);
+            // A known terminal upstream error must never become retryable
+            // just because a benchmark termination raced with its exit.
+            if matches!(reason, ProviderError::HttpForbidden | ProviderError::HttpUnauthorized |
+                ProviderError::RateLimited | ProviderError::BotVerificationRequired |
+                ProviderError::LoginRequired | ProviderError::AgeVerificationRequired |
+                ProviderError::NoDirectAudio) {
+                return Err(reason);
+            }
+            if status.code() != Some(INJECTED_EXIT as i32) {
+                return Err(ProviderError::FaultInjectionFailed);
+            }
+        } else if !status.success() {
             let code = status.code().unwrap_or(-1);
             eprintln!("pipe_failure_stage=child_exit code={code}");
             let reason = child_error(&stderr);
@@ -611,6 +646,14 @@ impl Job {
         Ok(())
     }
 
+    fn terminate(&self, code: u32) -> Result<()> {
+        // SAFETY: job owns the valid handle; terminate only assigned children.
+        if unsafe { TerminateJobObject(self.0, code) } == 0 {
+            return Err(ProviderError::ResolverProcessControl);
+        }
+        Ok(())
+    }
+
     fn peak_commit(&self) -> Result<usize> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         // SAFETY: output buffer and information class agree.
@@ -632,7 +675,10 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: the sole owned job handle is closed once.
+        // Monitoring can retain duplicate handles, so kill-on-last-close
+        // alone is insufficient for prompt cancellation.
+        let _ = self.terminate(1);
+        // SAFETY: this owned handle is closed once.
         unsafe { CloseHandle(self.0) };
     }
 }
