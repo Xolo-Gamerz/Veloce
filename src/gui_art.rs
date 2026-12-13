@@ -177,10 +177,13 @@ impl ArtworkCache {
                 .wanted
                 .iter()
                 .find(|key| {
-                    !self.pending.iter().any(|(pending, _)| pending.id == key.id && pending.edge >= key.edge)
-                        && !self.cached.iter().any(|entry| {
-                            entry.key.id == key.id && entry.key.edge >= key.edge && (entry.texture.is_some() || entry.retry_at > now)
-                        })
+                    !self.pending.iter().any(|(pending, _)| {
+                        pending.id == key.id && pending.edge >= key.edge
+                    }) && !self.cached.iter().any(|entry| {
+                        entry.key.id == key.id
+                            && entry.key.edge >= key.edge
+                            && (entry.texture.is_some() || entry.retry_at > now)
+                    })
                 })
                 .cloned()
             else {
@@ -216,9 +219,7 @@ impl ArtworkCache {
                     entry.key.id == id && entry.key.edge >= edge && entry.texture.is_some()
                 })
         });
-        if index.is_none()
-            && let Some(id) = id
-        {
+        if index.is_none() && let Some(id) = id {
             self.request(id, edge);
         }
         // Touch only actual drawn covers, giving off-screen entries lower priority.

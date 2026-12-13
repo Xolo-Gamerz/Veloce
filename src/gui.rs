@@ -9,18 +9,24 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use veloce::providers::{MusicProvider, ProviderError, catalog::Song};
 
-const BACK: Color32 = Color32::from_rgb(15, 15, 21);
-const PANEL: Color32 = Color32::from_rgb(22, 22, 30);
-const CARD: Color32 = Color32::from_rgb(31, 30, 42);
-const ACCENT: Color32 = Color32::from_rgb(192, 174, 255);
-const MUTED: Color32 = Color32::from_rgb(155, 153, 173);
-const TEXT: Color32 = Color32::from_rgb(245, 242, 252);
+// Studio design reference: logical pixels, no runtime HTML renderer.
+const BACK: Color32 = Color32::from_rgb(16, 17, 20);
+const PANEL: Color32 = Color32::from_rgb(20, 22, 27);
+const CARD: Color32 = Color32::from_rgb(27, 29, 36);
+const HOVER: Color32 = Color32::from_rgb(41, 45, 56);
+const LINE: Color32 = Color32::from_rgb(41, 43, 51);
+const ACCENT: Color32 = Color32::from_rgb(197, 184, 255);
+const ON_ACCENT: Color32 = Color32::from_rgb(40, 33, 63);
+const MUTED: Color32 = Color32::from_rgb(185, 187, 199);
+const TEXT: Color32 = Color32::from_rgb(243, 241, 248);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Discover,
+    Search,
     Queue,
     History,
+    Liked,
     Sources,
 }
 
@@ -35,6 +41,13 @@ enum Glyph {
     Shuffle,
     Plus,
     Close,
+    Search,
+    Panel,
+    Heart,
+    Home,
+    Queue,
+    History,
+    Folder,
 }
 
 fn icon_button(
@@ -50,14 +63,14 @@ fn icon_button(
         egui::Button::new("")
             .min_size(vec2(size, size))
             .corner_radius((size / 2.0) as u8)
-            .fill(if accent { ACCENT } else { CARD }),
+            .fill(if accent { ACCENT } else { Color32::TRANSPARENT }),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let center = response.rect.center();
     let color = if !enabled {
         MUTED.gamma_multiply(0.45)
     } else if accent {
-        BACK
+        ON_ACCENT
     } else {
         TEXT
     };
@@ -126,12 +139,80 @@ fn icon_button(
             p.line_segment([point(-5.0, -5.0), point(5.0, 5.0)], stroke);
             p.line_segment([point(-5.0, 5.0), point(5.0, -5.0)], stroke);
         }
+        Glyph::Search => {
+            p.circle_stroke(point(-2.0, -2.0), 5.5, stroke);
+            p.line_segment([point(2.0, 2.0), point(8.0, 8.0)], stroke);
+        }
+        Glyph::Panel => {
+            p.rect_stroke(
+                egui::Rect::from_center_size(center, vec2(17.0, 15.0)),
+                2,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment([point(2.0, -7.0), point(2.0, 7.0)], stroke);
+        }
+        Glyph::Heart => {
+            p.add(egui::Shape::line(
+                vec![
+                    point(0.0, 8.0),
+                    point(-8.0, 0.0),
+                    point(-8.0, -5.0),
+                    point(-4.0, -8.0),
+                    point(0.0, -4.0),
+                    point(4.0, -8.0),
+                    point(8.0, -5.0),
+                    point(8.0, 0.0),
+                    point(0.0, 8.0),
+                ],
+                stroke,
+            ));
+        }
+        Glyph::Home => {
+            p.add(egui::Shape::line(
+                vec![
+                    point(-8.0, 0.0),
+                    point(0.0, -8.0),
+                    point(8.0, 0.0),
+                    point(6.0, 0.0),
+                    point(6.0, 8.0),
+                    point(-6.0, 8.0),
+                    point(-6.0, 0.0),
+                    point(-8.0, 0.0),
+                ],
+                stroke,
+            ));
+        }
+        Glyph::Queue => {
+            for y in [-6.0, 0.0, 6.0] {
+                p.line_segment([point(-8.0, y), point(8.0, y)], stroke);
+            }
+        }
+        Glyph::History => {
+            p.circle_stroke(center, 8.0, stroke);
+            p.line_segment([center, point(0.0, -5.0)], stroke);
+            p.line_segment([center, point(4.0, 2.0)], stroke);
+        }
+        Glyph::Folder => {
+            p.add(egui::Shape::line(
+                vec![
+                    point(-8.0, 7.0),
+                    point(-8.0, -7.0),
+                    point(-2.0, -7.0),
+                    point(1.0, -4.0),
+                    point(8.0, -4.0),
+                    point(8.0, 7.0),
+                    point(-8.0, 7.0),
+                ],
+                stroke,
+            ));
+        }
     }
     response.on_hover_text(label).clicked()
 }
 
 fn heading(ui: &mut Ui, title: &str, detail: &str) {
-    ui.label(RichText::new(title).size(27.0).strong().color(TEXT));
+    ui.label(RichText::new(title).size(30.0).strong().color(TEXT));
     ui.label(RichText::new(detail).size(12.0).color(MUTED));
 }
 
@@ -157,6 +238,9 @@ struct Desktop {
     list: Playlist,
     page: Page,
     artwork: art::ArtworkCache,
+    drawer: bool,
+    drawer_history: bool,
+    liked: Vec<Queued>,
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
     source: String,
@@ -176,6 +260,9 @@ impl Desktop {
             list: Playlist::from_entries(entries),
             page: Page::Discover,
             artwork: art::ArtworkCache::default(),
+            drawer: true,
+            drawer_history: false,
+            liked: Vec::new(),
             playback: None,
             snapshot: None,
             source: String::new(),
@@ -342,6 +429,7 @@ impl Desktop {
         let query: String = self.query.trim().chars().take(256).collect();
         let (tx, rx) = mpsc::sync_channel(1);
         self.search = Some(rx);
+        self.page = Page::Search;
         self.results.clear();
         self.search_status = "Searching...".to_owned();
         std::thread::spawn(move || {
@@ -382,14 +470,17 @@ impl Desktop {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        // Root geometry, not bottom-panel auto-sizing or nested column minima.
-        // Each pane owns a disjoint clipping rectangle.
         let bounds = ui.available_rect_before_wrap();
-        let panes = ShellRects::new(bounds);
+        let mut panes = ShellRects::new(bounds);
+        if !self.drawer {
+            panes.main.max.x = bounds.right();
+            panes.side = None;
+        }
         self.artwork
             .begin_frame(self.list.current.as_ref().and_then(cover_key).as_deref());
         ui.painter().rect_filled(bounds, 0, BACK);
-        pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| {
+        pane(ui, "top", panes.top, PANEL, 8.0, |ui| self.top_bar(ui));
+        pane(ui, "navigation", panes.nav, PANEL, 13.0, |ui| {
             self.navigation(ui)
         });
         if let Some(side) = panes.side {
@@ -401,17 +492,19 @@ impl Desktop {
         }
         pane(ui, "main", panes.main, BACK, 24.0, |ui| {
             egui::ScrollArea::vertical()
-                .id_salt("main-scroll")
+                .id_salt(("main-scroll", self.page as u8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     match self.page {
-                        Page::Discover => self.discover(ui),
+                        Page::Discover => self.home(ui),
+                        Page::Search => self.discover(ui),
                         Page::Queue => {
                             heading(ui, "Your queue", "Play or remove any track, at any time.");
                             ui.add_space(18.0);
                             self.queue_panel(ui);
                         }
                         Page::History => self.history_panel(ui),
+                        Page::Liked => self.liked_panel(ui),
                         Page::Sources => self.sources(ui),
                     }
                 });
@@ -422,127 +515,218 @@ impl Desktop {
         self.poll_artwork(ui.ctx());
     }
 
-    fn navigation(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(10.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 9, ACCENT);
             let p = rect.center();
-            ui.painter()
-                .line_segment([p + vec2(-7.0, -5.0), p + vec2(0.0, 7.0)], (3.0, BACK));
-            ui.painter()
-                .line_segment([p + vec2(0.0, 7.0), p + vec2(8.0, -8.0)], (3.0, BACK));
-            ui.label(RichText::new("veloce").size(23.0).strong().color(TEXT));
-        });
-        ui.add_space(36.0);
-        ui.label(RichText::new("BROWSE").size(10.0).color(MUTED).strong());
-        ui.add_space(8.0);
-        for (page, label) in [
-            (Page::Discover, "Discover"),
-            (Page::Queue, "Your queue"),
-            (Page::History, "History"),
-            (Page::Sources, "Open audio"),
-        ] {
-            let active = self.page == page;
-            if ui
-                .add_sized(
-                    [ui.available_width(), 38.0],
-                    egui::Button::new(RichText::new(label).size(14.0).color(if active {
-                        ACCENT
-                    } else {
-                        TEXT
-                    }))
-                    .selected(active)
-                    .corner_radius(9),
-                )
-                .clicked()
-            {
-                self.page = page;
+            for (x, h) in [(-7.0, 4.0), (-2.0, 9.0), (3.0, 6.0), (8.0, 3.0)] {
+                ui.painter()
+                    .line_segment([p + vec2(x, -h), p + vec2(x, h)], (2.5, ON_ACCENT));
             }
-            ui.add_space(4.0);
-        }
-        ui.add_space(28.0);
-        ui.label(RichText::new("SESSION").size(10.0).color(MUTED).strong());
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("{} tracks queued", self.list.upcoming.len())).color(TEXT));
-        ui.label(RichText::new(self.status()).size(11.0).color(MUTED));
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.label(
-                RichText::new("Native desktop  /  v0.1")
-                    .size(10.0)
-                    .color(MUTED),
+            ui.label(RichText::new("veloce.").size(19.0).strong().color(TEXT));
+            ui.add_space(22.0);
+            let width = (ui.available_width() - 120.0).clamp(120.0, 440.0);
+            let search = ui.add_sized(
+                [width, 38.0],
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search songs, artists, albums")
+                    .char_limit(256),
             );
-            ui.separator();
+            if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
+                search.request_focus();
+            }
+            let submit = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if icon_button(ui, Glyph::Search, "Search", self.search.is_none(), false, 34.0)
+                || submit
+            {
+                self.start_search();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Glyph::Panel, "Now playing", true, self.drawer, 34.0) {
+                    self.drawer = !self.drawer;
+                }
+            });
         });
     }
 
-    fn discover(&mut self, ui: &mut Ui) {
-        heading(ui, "Discover", "Find something worth listening to.");
-        ui.add_space(18.0);
+    fn navigation(&mut self, ui: &mut Ui) {
+        let compact = ui.available_width() < 100.0;
+        ui.add_space(9.0);
+        for (section, links) in [
+            (
+                "DISCOVER",
+                &[
+                    (Page::Discover, "Home", Glyph::Home),
+                    (Page::Search, "Search", Glyph::Search),
+                ][..],
+            ),
+            (
+                "YOUR MUSIC",
+                &[
+                    (Page::Queue, "Your queue", Glyph::Queue),
+                    (Page::History, "History", Glyph::History),
+                    (Page::Liked, "Liked songs", Glyph::Heart),
+                    (Page::Sources, "Open audio", Glyph::Folder),
+                ][..],
+            ),
+        ] {
+            if !compact {
+                ui.label(RichText::new(section).size(10.0).color(MUTED).strong());
+                ui.add_space(6.0);
+            }
+            for &(page, label, glyph) in links {
+                let active = self.page == page;
+                if compact {
+                    if icon_button(ui, glyph, label, true, active, 38.0) {
+                        self.page = page;
+                    }
+                } else if ui
+                    .add_sized(
+                        [ui.available_width(), 40.0],
+                        egui::Button::new(
+                            RichText::new(label).size(14.0).color(if active {
+                                ACCENT
+                            } else {
+                                TEXT
+                            }),
+                        )
+                        .fill(if active { HOVER } else { Color32::TRANSPARENT })
+                        .corner_radius(24),
+                    )
+                    .clicked()
+                {
+                    self.page = page;
+                }
+                ui.add_space(2.0);
+            }
+            ui.add_space(20.0);
+        }
+        if !compact {
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                ui.label(RichText::new("Native desktop / v0.1").size(10.0).color(MUTED));
+                ui.label(RichText::new("Veloce Desktop").size(12.0).strong());
+            });
+        }
+    }
+
+    fn home(&mut self, ui: &mut Ui) {
+        heading(ui, "Discover", "A little music goes a long way.");
+        ui.add_space(20.0);
+        let recent = self
+            .list
+            .current
+            .as_ref()
+            .or_else(|| self.list.history.front())
+            .cloned();
+        let mut play = false;
         Frame::new()
             .fill(CARD)
-            .corner_radius(14)
-            .inner_margin(12)
+            .corner_radius(18)
+            .inner_margin(20)
             .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let search = ui.add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Search songs, artists, or titles")
-                            .char_limit(256)
-                            .font(egui::TextStyle::Body)
-                            .desired_width((ui.available_width() - 90.0).max(60.0)),
-                    );
-                    let submit =
-                        search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui
-                        .add_enabled(
-                            self.search.is_none(),
-                            egui::Button::new(RichText::new("Search").color(BACK).strong())
-                                .fill(ACCENT)
-                                .corner_radius(10)
-                                .min_size(vec2(76.0, 30.0)),
-                        )
-                        .clicked()
-                        || submit
-                    {
-                        self.start_search();
-                    }
-                });
-            });
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("Songs · YouTube Music catalog")
-                .size(11.0)
-                .color(MUTED),
-        );
-        ui.add_space(12.0);
-        if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
-            Frame::new()
-                .fill(CARD)
-                .corner_radius(18)
-                .inner_margin(22)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        self.artwork.cover(ui, None, 108.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Make it yours.")
-                                    .size(23.0)
-                                    .strong()
-                                    .color(TEXT),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "Search for a recording, queue it, or play it immediately.",
+                    self.artwork
+                        .cover(ui, recent.as_ref().and_then(cover_key).as_deref(), 124.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("BACK TO YOUR MUSIC").size(10.0).color(ACCENT));
+                        clipped(
+                            ui,
+                            recent.as_ref().map_or("Find your next favourite", |i| &i.title),
+                            24.0,
+                            TEXT,
+                            true,
+                        );
+                        ui.label(
+                            RichText::new("Continue where you left off.").size(12.0).color(MUTED),
+                        );
+                        ui.add_space(8.0);
+                        play = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(if recent.is_some() {
+                                        "Play"
+                                    } else {
+                                        "Search music"
+                                    })
+                                        .color(ON_ACCENT)
+                                        .strong(),
                                 )
-                                .color(MUTED),
-                            );
-                            ui.add_space(8.0);
-                            if ui.button("Open a local file or stream").clicked() {
-                                self.page = Page::Sources;
-                            }
-                        });
+                                .fill(ACCENT)
+                                .corner_radius(20),
+                            )
+                            .clicked();
                     });
                 });
+            });
+        if play {
+            if let Some(item) = recent {
+                self.play_item(item);
+            } else {
+                self.page = Page::Search;
+            }
+        }
+        ui.add_space(24.0);
+        ui.label(RichText::new("Quick picks").size(20.0).strong().color(TEXT));
+        ui.add_space(10.0);
+        let items: Vec<_> = self.list.history.iter().take(4).cloned().collect();
+        if items.is_empty() {
+            ui.label(RichText::new("Your recently played songs will appear here.").color(MUTED));
+        } else {
+            let width = ((ui.available_width() - 36.0) / 4.0).clamp(64.0, 140.0);
+            let mut selected = None;
+            ui.horizontal_wrapped(|ui| {
+                for item in items {
+                    ui.allocate_ui_with_layout(vec2(width, width + 42.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(width);
+                        self.artwork.cover(ui, cover_key(&item).as_deref(), width);
+                        if ui.button(RichText::new(&item.title).size(13.0)).clicked() {
+                            selected = Some(item.clone());
+                        }
+                        clipped(ui, &item.subtitle, 11.0, MUTED, false);
+                    });
+                }
+            });
+            if let Some(item) = selected {
+                self.play_item(item);
+            }
+        }
+        ui.add_space(20.0);
+        self.discover(ui);
+    }
+
+    fn play_item(&mut self, item: Queued) {
+        if self.edit_list(true, |list| list.play_now(item)) {
+            self.play();
+        }
+    }
+
+    fn liked_panel(&mut self, ui: &mut Ui) {
+        heading(ui, "Liked songs", "Saved in this session.");
+        ui.add_space(12.0);
+        let mut chosen = None;
+        for item in &self.liked {
+            ui.horizontal(|ui| {
+                self.artwork.cover(ui, cover_key(item).as_deref(), 48.0);
+                if ui.button(&item.title).clicked() {
+                    chosen = Some(item.clone());
+                }
+                clipped(ui, &item.subtitle, 12.0, MUTED, false);
+            });
+        }
+        if let Some(item) = chosen {
+            self.play_item(item);
+        }
+        if self.liked.is_empty() {
+            ui.label(RichText::new("Like a playing song to save it here.").color(MUTED));
+        }
+    }
+
+    fn discover(&mut self, ui: &mut Ui) {
+        if self.page == Page::Search {
+            heading(ui, "Search", "Find music by song, artist or album title.");
         }
         ui.add_space(20.0);
         ui.horizontal(|ui| {
@@ -676,12 +860,14 @@ impl Desktop {
     }
 
     fn now_playing(&mut self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("NOW PLAYING")
-                .size(11.0)
-                .strong()
-                .color(MUTED),
-        );
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Now playing").size(15.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Glyph::Close, "Close panel", true, false, 30.0) {
+                    self.drawer = false;
+                }
+            });
+        });
         ui.add_space(13.0);
         let size = ui.available_width().min(250.0);
         let item = self.list.current.as_ref();
@@ -712,13 +898,31 @@ impl Desktop {
         ui.add_space(16.0);
         ui.separator();
         ui.add_space(12.0);
-        if self.page != Page::Queue {
-            self.queue_panel(ui);
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 8.0) / 2.0;
+            for (history, label) in [(false, "Up next"), (true, "History")] {
+                if ui
+                    .add_sized(
+                        [width, 30.0],
+                        egui::Button::new(label)
+                            .fill(if self.drawer_history == history {
+                                HOVER
+                            } else {
+                                CARD
+                            })
+                            .corner_radius(20),
+                    )
+                    .clicked()
+                {
+                    self.drawer_history = history;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if self.drawer_history {
+            self.history_panel(ui);
         } else {
-            ui.label(
-                RichText::new(format!("{} tracks in your queue", self.list.upcoming.len()))
-                    .color(MUTED),
-            );
+            self.queue_panel(ui);
         }
     }
 
@@ -833,10 +1037,12 @@ impl Desktop {
         let bar = TransportRects::new(rect);
         let item = self.list.current.as_ref();
         let mut metadata = child(ui, "track-info", bar.info);
+        let mut like = false;
+        let liked = item.is_some_and(|q| self.liked.iter().any(|i| i.entry == q.entry));
         metadata.horizontal(|ui| {
             self.artwork
-                .cover(ui, item.and_then(cover_key).as_deref(), 48.0);
-            let width = ui.available_width().max(0.0);
+                .cover(ui, item.and_then(cover_key).as_deref(), 56.0);
+            let width = (ui.available_width() - 42.0).max(0.0);
             ui.vertical(|ui| {
                 ui.set_width(width);
                 clipped(
@@ -854,7 +1060,15 @@ impl Desktop {
                     false,
                 );
             });
+            like = icon_button(ui, Glyph::Heart, "Like song", item.is_some(), liked, 30.0);
         });
+        if like && let Some(item) = item {
+            if liked {
+                self.liked.retain(|i| i.entry != item.entry);
+            } else if self.liked.len() < 128 {
+                self.liked.push(item.clone());
+            }
+        }
         let mut controls = child(ui, "transport-controls", bar.controls);
         controls.spacing_mut().item_spacing.x = 8.0;
         let mut previous = false;
@@ -864,6 +1078,18 @@ impl Desktop {
         let mut repeat = false;
         let mut shuffle = false;
         controls.horizontal(|ui| {
+            shuffle = icon_button(
+                ui,
+                Glyph::Shuffle,
+                if self.list.shuffle {
+                    "Shuffle: on"
+                } else {
+                    "Shuffle: off"
+                },
+                true,
+                self.list.shuffle,
+                30.0,
+            );
             previous = icon_button(
                 ui,
                 Glyph::Previous,
@@ -886,10 +1112,9 @@ impl Desktop {
                 },
                 busy || self.list.current.is_some() || !self.list.upcoming.is_empty(),
                 true,
-                44.0,
+                48.0,
             );
             next = icon_button(ui, Glyph::Next, "Next track", busy, false, 34.0);
-            stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 30.0);
             repeat = icon_button(
                 ui,
                 Glyph::Repeat,
@@ -898,18 +1123,7 @@ impl Desktop {
                 self.list.repeat != Repeat::Off,
                 30.0,
             );
-            shuffle = icon_button(
-                ui,
-                Glyph::Shuffle,
-                if self.list.shuffle {
-                    "Shuffle: on"
-                } else {
-                    "Shuffle: off"
-                },
-                true,
-                self.list.shuffle,
-                30.0,
-            );
+            stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 28.0);
             if self.list.repeat == Repeat::One {
                 ui.label(RichText::new("1").size(11.0).color(ACCENT));
             }
@@ -980,7 +1194,7 @@ impl Desktop {
                 egui::Sense::hover()
             };
             let (hit, response) = ui.allocate_exact_size(vec2(width, 14.0), sense);
-            let rect = egui::Rect::from_center_size(hit.center(), vec2(width, 5.0));
+            let rect = egui::Rect::from_center_size(hit.center(), vec2(width, 6.0));
             ui.painter().rect_filled(rect, 3, CARD);
             if let Some(total) = duration.filter(|n| *n > 0) {
                 let pointer = response.interact_pointer_pos().filter(|_| enabled);
@@ -998,6 +1212,11 @@ impl Desktop {
                     3,
                     ACCENT,
                 );
+                ui.painter().circle_filled(
+                    egui::pos2(rect.left() + rect.width() * fraction, rect.center().y),
+                    6.5,
+                    ACCENT,
+                );
             }
             response.on_hover_text("Click or drag to seek");
             ui.label(
@@ -1010,6 +1229,7 @@ impl Desktop {
 }
 
 struct ShellRects {
+    top: egui::Rect,
     nav: egui::Rect,
     main: egui::Rect,
     side: Option<egui::Rect>,
@@ -1018,19 +1238,22 @@ struct ShellRects {
 
 impl ShellRects {
     fn new(bounds: egui::Rect) -> Self {
-        let footer_top = (bounds.bottom() - 120.0).max(bounds.top());
-        let nav_right = (bounds.left() + 176.0).min(bounds.right());
+        let top_bottom = bounds.top() + 56.0;
+        let footer_top = (bounds.bottom() - 104.0).max(top_bottom);
+        let rail = if bounds.width() < 900.0 { 66.0 } else { 206.0 };
+        let nav_right = (bounds.left() + rail).min(bounds.right());
         let side_left = if bounds.width() >= 1120.0 {
-            bounds.right() - 290.0
+            bounds.right() - 292.0
         } else {
             bounds.right()
         };
         let rect = |l, t, r, b| egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
         Self {
-            nav: rect(bounds.left(), bounds.top(), nav_right, footer_top),
-            main: rect(nav_right, bounds.top(), side_left, footer_top),
+            top: rect(bounds.left(), bounds.top(), bounds.right(), top_bottom),
+            nav: rect(bounds.left(), top_bottom, nav_right, footer_top),
+            main: rect(nav_right, top_bottom, side_left, footer_top),
             side: (side_left < bounds.right())
-                .then(|| rect(side_left, bounds.top(), bounds.right(), footer_top)),
+                .then(|| rect(side_left, top_bottom, bounds.right(), footer_top)),
             footer: rect(bounds.left(), footer_top, bounds.right(), bounds.bottom()),
         }
     }
@@ -1052,11 +1275,11 @@ impl TransportRects {
             egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
         };
         Self {
-            info: row(rect.left(), y, x - 164.0, y + 50.0),
+            info: row(rect.left(), y, x - 164.0, y + 56.0),
             controls: row(x - 148.0, y, x + 148.0, y + 50.0),
             volume: row(rect.right() - 178.0, y + 10.0, rect.right(), y + 48.0),
-            status: row(x - 148.0, y + 52.0, x + 148.0, y + 67.0),
-            progress: row(rect.left(), y + 72.0, rect.right(), rect.bottom()),
+            status: row(rect.left(), y + 58.0, x - 164.0, rect.bottom()),
+            progress: row(x - 158.0, y + 56.0, x + 158.0, rect.bottom()),
         }
     }
 }
@@ -1082,6 +1305,9 @@ fn pane(
     content: impl FnOnce(&mut Ui),
 ) {
     ui.painter().rect_filled(rect, 0, fill);
+    if fill == PANEL {
+        ui.painter().rect_stroke(rect, 0, (1.0, LINE), egui::StrokeKind::Inside);
+    }
     let mut inner = child(ui, id, rect.shrink(padding));
     content(&mut inner);
 }
@@ -1114,7 +1340,7 @@ pub fn run(entries: Vec<Entry>, smoke: bool) -> crate::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([940.0, 600.0]),
+            .with_min_inner_size([820.0, 600.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -1128,8 +1354,8 @@ pub fn run(entries: Vec<Entry>, smoke: bool) -> crate::Result<()> {
             visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
             visuals.widgets.inactive.bg_fill = CARD;
             visuals.widgets.inactive.weak_bg_fill = CARD;
-            visuals.widgets.hovered.bg_fill = Color32::from_rgb(57, 50, 76);
-            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(57, 50, 76);
+            visuals.widgets.hovered.bg_fill = HOVER;
+            visuals.widgets.hovered.weak_bg_fill = HOVER;
             visuals.widgets.active.bg_fill = Color32::from_rgb(71, 60, 95);
             visuals.widgets.noninteractive.fg_stroke.color = TEXT;
             cc.egui_ctx.set_theme(egui::Theme::Dark);
@@ -1259,6 +1485,7 @@ mod tests {
     #[test]
     fn fixed_transport_rectangles_remain_inside_viewport() {
         for (width, height) in [
+            (820.0, 600.0),
             (940.0, 600.0),
             (1240.0, 780.0),
             (1674.0, 896.0),
@@ -1266,6 +1493,7 @@ mod tests {
         ] {
             let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 25.0), vec2(width, height));
             let panes = ShellRects::new(viewport);
+            assert_eq!(panes.main.top(), panes.top.bottom());
             assert_eq!(panes.main.bottom(), panes.footer.top());
             assert_eq!(panes.nav.bottom(), panes.footer.top());
             let inner = panes.footer.shrink(12.0);
@@ -1297,7 +1525,14 @@ mod tests {
             duration_ms: Some(180_000),
             artwork: None,
         });
-        for page in [Page::Discover, Page::Queue, Page::History, Page::Sources] {
+        for page in [
+            Page::Discover,
+            Page::Search,
+            Page::Queue,
+            Page::History,
+            Page::Liked,
+            Page::Sources,
+        ] {
             app.page = page;
             let output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
             assert!(!output.shapes.is_empty());
