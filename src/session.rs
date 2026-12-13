@@ -458,6 +458,7 @@ pub enum PlaybackCommand {
     Pause,
     Resume,
     Next,
+    Previous,
     Stop,
 }
 
@@ -491,6 +492,17 @@ struct LiveQueue {
 }
 
 impl LiveQueue {
+    fn previous(&self) -> usize {
+        let current = self.jump.unwrap_or(self.current);
+        if current > 0 {
+            current - 1
+        } else if self.repeat {
+            self.entries.len().saturating_sub(1)
+        } else {
+            0
+        }
+    }
+
     fn advance(&mut self) -> bool {
         if let Some(index) = self.jump.take() {
             self.current = index;
@@ -660,11 +672,26 @@ impl GuiPlayback {
     }
 
     pub fn command(&self, command: PlaybackCommand) {
+        if command == PlaybackCommand::Previous {
+            let mut queue = self.queue.lock().unwrap();
+            if queue.accepting && !queue.entries.is_empty() && self.control.action() != Action::Quit {
+                let index = queue.previous();
+                if self.control.state.lock().unwrap().track == 0 {
+                    queue.current = index;
+                    queue.jump = None;
+                } else {
+                    queue.jump = Some(index);
+                    self.control.command("skip", None);
+                }
+            }
+            return;
+        }
         self.control.command(
             match command {
                 PlaybackCommand::Pause => "pause",
                 PlaybackCommand::Resume => "resume",
                 PlaybackCommand::Next => "skip",
+                PlaybackCommand::Previous => unreachable!(),
                 PlaybackCommand::Stop => "quit",
             },
             None,
@@ -769,6 +796,10 @@ mod tests {
             repeat: true,
             accepting: true,
         };
+        assert_eq!(queue.previous(), 1);
+        queue.repeat = false;
+        assert_eq!(queue.previous(), 0);
+        queue.repeat = true;
         assert!(queue.append(Entry::File("c.wav".into())));
         assert_eq!(queue.remove(1), Some(false));
         assert!(queue.advance());

@@ -1,16 +1,100 @@
 //! Native, same-process desktop shell. The UI never resolves or decodes media.
 use crate::media::Entry;
 use crate::session::{GuiPlayback, PlaybackCommand, PlaybackPhase, PlaybackSnapshot};
-use eframe::egui::{self, Color32, Frame, RichText, Ui};
+use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Ui, vec2};
+#[path = "gui_art.rs"]
+mod art;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use veloce::providers::{MusicProvider, ProviderError, Track};
 
-const BACK: Color32 = Color32::from_rgb(15, 16, 22);
-const PANEL: Color32 = Color32::from_rgb(23, 25, 34);
-const CARD: Color32 = Color32::from_rgb(31, 34, 45);
-const ACCENT: Color32 = Color32::from_rgb(166, 147, 245);
-const MUTED: Color32 = Color32::from_rgb(150, 155, 175);
+const BACK: Color32 = Color32::from_rgb(15, 15, 21);
+const PANEL: Color32 = Color32::from_rgb(22, 22, 30);
+const CARD: Color32 = Color32::from_rgb(31, 30, 42);
+const ACCENT: Color32 = Color32::from_rgb(192, 174, 255);
+const MUTED: Color32 = Color32::from_rgb(155, 153, 173);
+const TEXT: Color32 = Color32::from_rgb(245, 242, 252);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Discover,
+    Queue,
+    Sources,
+}
+
+#[derive(Clone, Copy)]
+enum Glyph {
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Stop,
+    Repeat,
+    Plus,
+    Close,
+}
+
+fn icon_button(ui: &mut Ui, glyph: Glyph, label: &str, enabled: bool, accent: bool, size: f32) -> bool {
+    let response = ui.add_enabled(enabled, egui::Button::new("").min_size(vec2(size, size))
+        .corner_radius((size / 2.0) as u8).fill(if accent { ACCENT } else { CARD }));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let center = response.rect.center();
+    let color = if !enabled { MUTED.gamma_multiply(0.45) } else if accent { BACK } else { TEXT };
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.8, color);
+    let point = |x, y| center + vec2(x, y);
+    let triangle = |direction: f32, shift: f32| {
+        p.add(egui::Shape::convex_polygon(vec![point(shift - 5.0 * direction, -7.0), point(shift + 7.0 * direction, 0.0), point(shift - 5.0 * direction, 7.0)], color, egui::Stroke::NONE));
+    };
+    match glyph {
+        Glyph::Play => triangle(1.0, 0.0),
+        Glyph::Pause => {
+            for x in [-4.5, 4.5] {
+                p.rect_filled(egui::Rect::from_center_size(point(x, 0.0), vec2(3.5, 14.0)), 1, color);
+            }
+        }
+        Glyph::Previous | Glyph::Next => {
+            let d = if matches!(glyph, Glyph::Next) { 1.0 } else { -1.0 };
+            triangle(d, -2.0 * d);
+            p.line_segment([point(8.0 * d, -7.0), point(8.0 * d, 7.0)], stroke);
+        }
+        Glyph::Stop => { p.rect_filled(egui::Rect::from_center_size(center, vec2(12.0, 12.0)), 2, color); }
+        Glyph::Repeat => {
+            p.line_segment([point(-7.0, -4.0), point(7.0, -4.0)], stroke);
+            p.line_segment([point(7.0, -4.0), point(3.0, -8.0)], stroke);
+            p.line_segment([point(7.0, -4.0), point(3.0, 0.0)], stroke);
+            p.line_segment([point(7.0, 4.0), point(-7.0, 4.0)], stroke);
+            p.line_segment([point(-7.0, 4.0), point(-3.0, 0.0)], stroke);
+            p.line_segment([point(-7.0, 4.0), point(-3.0, 8.0)], stroke);
+        }
+        Glyph::Plus => {
+            p.line_segment([point(-6.0, 0.0), point(6.0, 0.0)], stroke);
+            p.line_segment([point(0.0, -6.0), point(0.0, 6.0)], stroke);
+        }
+        Glyph::Close => {
+            p.line_segment([point(-5.0, -5.0), point(5.0, 5.0)], stroke);
+            p.line_segment([point(-5.0, 5.0), point(5.0, -5.0)], stroke);
+        }
+    }
+    response.on_hover_text(label).clicked()
+}
+
+fn heading(ui: &mut Ui, title: &str, detail: &str) {
+    ui.label(RichText::new(title).size(27.0).strong().color(TEXT));
+    ui.label(RichText::new(detail).size(12.0).color(MUTED));
+}
+
+fn clipped(ui: &mut Ui, text: &str, size: f32, color: Color32, strong: bool) {
+    let label = RichText::new(text).size(size).color(color);
+    ui.add(egui::Label::new(if strong { label.strong() } else { label }).truncate());
+}
+
+fn cover_id(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::External(id) => Some(id),
+        _ => None,
+    }
+}
 
 #[derive(Clone)]
 struct Queued {
@@ -46,6 +130,8 @@ impl From<Entry> for Queued {
 
 struct Desktop {
     queue: Vec<Queued>,
+    page: Page,
+    artwork: art::ArtworkCache,
     selected: usize,
     repeat: bool,
     playback: Option<GuiPlayback>,
@@ -65,6 +151,8 @@ impl Desktop {
     fn new(entries: Vec<Entry>, smoke: bool) -> Self {
         Self {
             queue: entries.into_iter().map(Queued::from).collect(),
+            page: Page::Discover,
+            artwork: art::ArtworkCache::default(),
             selected: 0,
             repeat: true,
             playback: None,
@@ -146,6 +234,35 @@ impl Desktop {
         }
     }
 
+    fn select(&mut self, index: usize) {
+        if index >= self.queue.len() {
+            return;
+        }
+        self.selected = index;
+        if let Some(playback) = &self.playback {
+            if !playback.select(index) {
+                self.notice = "Selected for next session".to_owned();
+            }
+        } else {
+            self.play();
+        }
+    }
+
+    fn play_result(&mut self, track: Track, immediate: bool) {
+        let Ok(id) = crate::youtube_input::video_id(&track.id) else {
+            return;
+        };
+        if immediate && let Some(index) = self.queue.iter().position(|q| cover_id(&q.entry) == Some(id.as_str())) {
+            self.select(index);
+            return;
+        }
+        let index = self.queue.len();
+        self.add(Queued { entry: Entry::External(id), title: track.title, subtitle: track.artist });
+        if immediate && self.queue.len() > index {
+            self.select(index);
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
@@ -183,6 +300,20 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    fn poll_artwork(&mut self, ctx: &egui::Context) {
+        if self.smoke.is_some() {
+            return;
+        }
+        let mut wanted = Vec::new();
+        if let Some(id) = self.queue.get(self.selected).and_then(|q| cover_id(&q.entry)) {
+            wanted.push(id.to_owned());
+        }
+        if self.page == Page::Discover {
+            wanted.extend(self.results.iter().take(6).map(|track| track.id.clone()));
+        }
+        self.artwork.poll(ctx, &wanted);
     }
 
     fn start_search(&mut self) {
@@ -229,225 +360,223 @@ impl Desktop {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("player")
-            .exact_size(115.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(16))
-            .show(ui, |ui| self.player(ui));
-        egui::Panel::left("navigation")
-            .exact_size(190.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(16))
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new("VELOCE").size(24.0).strong().color(ACCENT));
-                ui.label(RichText::new("NATIVE MUSIC").size(10.0).color(MUTED));
-                ui.add_space(32.0);
-                ui.label(RichText::new("WORKSPACE").size(11.0).color(MUTED));
-                ui.add_space(8.0);
-                ui.label(RichText::new("Discover / Search").strong());
-                ui.add_space(8.0);
-                ui.label(format!("Queue  ·  {}", self.queue.len()));
-                ui.add_space(24.0);
-                ui.separator();
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Local + authorized streams")
-                        .small()
-                        .color(MUTED),
-                );
-                ui.label(
-                    RichText::new("Rust  /  OpenGL  /  WASAPI")
-                        .small()
-                        .color(MUTED),
-                );
+        egui::Panel::bottom("player").exact_size(112.0).resizable(false)
+            .frame(Frame::new().fill(PANEL).inner_margin(18)).show(ui, |ui| self.player(ui));
+        egui::Panel::left("navigation").exact_size(176.0).resizable(false)
+            .frame(Frame::new().fill(PANEL).inner_margin(18)).show(ui, |ui| self.navigation(ui));
+        // The side panel collapses on narrower windows; Queue remains accessible
+        // from navigation, and the bottom transport never disappears.
+        if ui.available_width() >= 760.0 {
+            egui::Panel::right("now-playing").exact_size(290.0).resizable(false)
+                .frame(Frame::new().fill(PANEL).inner_margin(18)).show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.now_playing(ui));
+                });
+        }
+        egui::CentralPanel::default().frame(Frame::new().fill(BACK).inner_margin(24)).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| match self.page {
+                Page::Discover => self.discover(ui),
+                Page::Queue => {
+                    heading(ui, "Your queue", "Play or remove any track, at any time.");
+                    ui.add_space(18.0);
+                    self.queue_panel(ui);
+                }
+                Page::Sources => self.sources(ui),
             });
-        egui::Panel::right("queue")
-            .exact_size(255.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(14))
-            .show(ui, |ui| self.queue_panel(ui));
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BACK).inner_margin(22))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.discover(ui));
-            });
+        });
+    }
+
+    fn navigation(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 9, ACCENT);
+            let p = rect.center();
+            ui.painter().line_segment([p + vec2(-7.0, -5.0), p + vec2(0.0, 7.0)], (3.0, BACK));
+            ui.painter().line_segment([p + vec2(0.0, 7.0), p + vec2(8.0, -8.0)], (3.0, BACK));
+            ui.label(RichText::new("veloce").size(23.0).strong().color(TEXT));
+        });
+        ui.add_space(36.0);
+        ui.label(RichText::new("BROWSE").size(10.0).color(MUTED).strong());
+        ui.add_space(8.0);
+        for (page, label) in [(Page::Discover, "Discover"), (Page::Queue, "Your queue"), (Page::Sources, "Open audio")] {
+            let active = self.page == page;
+            if ui.add_sized([ui.available_width(), 38.0], egui::Button::new(RichText::new(label).size(14.0).color(if active { ACCENT } else { TEXT }))
+                .selected(active).corner_radius(9)).clicked() {
+                self.page = page;
+            }
+            ui.add_space(4.0);
+        }
+        ui.add_space(28.0);
+        ui.label(RichText::new("SESSION").size(10.0).color(MUTED).strong());
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("{} tracks queued", self.queue.len())).color(TEXT));
+        ui.label(RichText::new(self.status()).size(11.0).color(MUTED));
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.label(RichText::new("Native desktop  /  v0.1").size(10.0).color(MUTED));
+            ui.separator();
+        });
     }
 
     fn discover(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("DISCOVER").color(ACCENT).size(12.0).strong());
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Your music, uninterrupted.")
-                .size(30.0)
-                .strong(),
-        );
-        ui.label(
-            RichText::new("Search or open a recording you are authorized to play.").color(MUTED),
-        );
+        heading(ui, "Discover", "Find something worth listening to.");
         ui.add_space(18.0);
-        Frame::new()
-            .fill(CARD)
-            .corner_radius(12)
-            .inner_margin(16)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Find music").size(18.0).strong());
-                ui.label(
-                    RichText::new("YouTube search · metadata only")
-                        .small()
-                        .color(MUTED),
-                );
-                ui.horizontal(|ui| {
-                    let search = ui.add_enabled(
-                        self.search.is_none(),
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Search title or artist")
-                            .char_limit(256)
-                            .desired_width((ui.available_width() - 90.0).max(80.0)),
-                    );
-                    let submit =
-                        search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui
-                        .add_enabled(self.search.is_none(), egui::Button::new("Search"))
-                        .clicked()
-                        || submit
-                    {
-                        self.start_search();
-                    }
-                });
-                ui.label(RichText::new(&self.search_status).small().color(MUTED));
-            });
-        ui.add_space(14.0);
-        Frame::new()
-            .fill(CARD)
-            .corner_radius(12)
-            .inner_margin(16)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Open audio").size(18.0).strong());
-                ui.horizontal(|ui| {
-                    let response = ui.add_enabled(
-                        self.queue.len() < 32,
-                        egui::TextEdit::singleline(&mut self.source)
-                            .hint_text("File path, HTTPS URL, or yt:video-id")
-                            .char_limit(8192)
-                            .desired_width((ui.available_width() - 75.0).max(80.0)),
-                    );
-                    let submit =
-                        response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui
-                        .add_enabled(self.queue.len() < 32, egui::Button::new("Add"))
-                        .clicked()
-                        || submit
-                    {
-                        self.add_source();
-                    }
-                });
-                if !self.notice.is_empty() {
-                    ui.label(RichText::new(&self.notice).color(ACCENT));
-                }
-                if self.busy() {
-                    ui.label(
-                        RichText::new("Add tracks without interrupting playback.")
-                            .small()
-                            .color(MUTED),
-                    );
-                }
-            });
-        ui.add_space(20.0);
-        ui.label(RichText::new("Search results").size(18.0).strong());
-        if self.results.is_empty() {
-            ui.add_space(14.0);
-            ui.label(RichText::new("Search results will appear here.").color(MUTED));
-        }
-        let mut add = None;
-        for track in &self.results {
+        Frame::new().fill(CARD).corner_radius(14).inner_margin(12).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&track.title).strong());
-                    ui.label(RichText::new(&track.artist).small().color(MUTED));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(self.queue.len() < 32, egui::Button::new("+ Queue"))
-                        .clicked()
-                    {
-                        add = Some(track.clone());
-                    }
+                let search = ui.add(egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Search songs, artists, or titles")
+                    .char_limit(256).font(egui::TextStyle::Body)
+                    .desired_width((ui.available_width() - 90.0).max(60.0)));
+                let submit = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add_enabled(self.search.is_none(), egui::Button::new(RichText::new("Search").color(BACK).strong())
+                    .fill(ACCENT).corner_radius(10).min_size(vec2(76.0, 30.0))).clicked() || submit {
+                    self.start_search();
+                }
+            });
+        });
+        ui.add_space(16.0);
+        if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
+            Frame::new().fill(CARD).corner_radius(18).inner_margin(22).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    self.artwork.cover(ui, None, 108.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Make it yours.").size(23.0).strong().color(TEXT));
+                        ui.label(RichText::new("Search for a recording, queue it, or play it immediately.").color(MUTED));
+                        ui.add_space(8.0);
+                        if ui.button("Open a local file or stream").clicked() {
+                            self.page = Page::Sources;
+                        }
+                    });
                 });
             });
-            ui.separator();
         }
-        if let Some(track) = add
-            && let Ok(id) = crate::youtube_input::video_id(&track.id)
-        {
-            self.add(Queued {
-                entry: Entry::External(id),
-                title: track.title,
-                subtitle: track.artist,
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Search results").size(19.0).strong());
+            if self.search.is_some() {
+                ui.spinner();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                clipped(ui, &self.search_status, 11.0, MUTED, false);
             });
+        });
+        ui.add_space(8.0);
+        if self.results.is_empty() {
+            ui.label(RichText::new(if self.search.is_some() { "Finding recordings…" } else { "Your results will appear here." }).color(MUTED));
+        }
+        let mut chosen = None;
+        for (index, track) in self.results.iter().enumerate() {
+            ui.push_id(("search-row", index), |ui| {
+                Frame::new().fill(if index % 2 == 0 { PANEL } else { BACK }).corner_radius(10).inner_margin(8).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        self.artwork.cover(ui, Some(&track.id), 48.0);
+                        let width = (ui.available_width() - 94.0).max(36.0);
+                        ui.allocate_ui_with_layout(vec2(width, 48.0), Layout::top_down(Align::Min), |ui| {
+                            clipped(ui, &track.title, 14.0, TEXT, true);
+                            clipped(ui, &track.artist, 11.0, MUTED, false);
+                        });
+                        if icon_button(ui, Glyph::Play, "Play now", true, false, 32.0) {
+                            chosen = Some((track.clone(), true));
+                        }
+                        if icon_button(ui, Glyph::Plus, "Add to queue", self.queue.len() < 32, false, 32.0) {
+                            chosen = Some((track.clone(), false));
+                        }
+                    });
+                });
+            });
+            ui.add_space(3.0);
+        }
+        if let Some((track, immediate)) = chosen {
+            self.play_result(track, immediate);
+        }
+        self.notice_line(ui);
+    }
+
+    fn sources(&mut self, ui: &mut Ui) {
+        heading(ui, "Open audio", "Add a local recording or an authorized stream.");
+        ui.add_space(18.0);
+        Frame::new().fill(CARD).corner_radius(14).inner_margin(16).show(ui, |ui| {
+            ui.label(RichText::new("Source").strong());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut self.source)
+                    .hint_text("File path, HTTPS URL, or yt:video-id").char_limit(8192)
+                    .desired_width((ui.available_width() - 78.0).max(60.0)));
+                let submit = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add_enabled(self.queue.len() < 32, egui::Button::new(RichText::new("Add").color(BACK).strong()).fill(ACCENT)).clicked() || submit {
+                    self.add_source();
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("WAV / M4A · HTTPS · yt:VIDEO_ID").size(12.0).color(MUTED));
+        });
+        self.notice_line(ui);
+    }
+
+    fn notice_line(&self, ui: &mut Ui) {
+        if !self.notice.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(&self.notice).size(12.0).color(ACCENT));
+        }
+    }
+
+    fn now_playing(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("NOW PLAYING").size(11.0).strong().color(MUTED));
+        ui.add_space(13.0);
+        let size = ui.available_width().min(250.0);
+        let item = self.queue.get(self.selected);
+        self.artwork.cover(ui, item.and_then(|q| cover_id(&q.entry)), size);
+        ui.add_space(12.0);
+        clipped(ui, item.map_or("Nothing playing", |q| q.title.as_str()), 19.0, TEXT, true);
+        clipped(ui, item.map_or("Choose a track to begin", |q| q.subtitle.as_str()), 12.0, MUTED, false);
+        ui.add_space(8.0);
+        ui.label(RichText::new(self.status()).size(11.0).color(ACCENT).strong());
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(12.0);
+        if self.page != Page::Queue {
+            self.queue_panel(ui);
+        } else {
+            ui.label(RichText::new(format!("{} tracks in your queue", self.queue.len())).color(MUTED));
         }
     }
 
     fn queue_panel(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Up next").size(20.0).strong());
-        ui.label(
-            RichText::new(format!("{} / 32 sources", self.queue.len()))
-                .small()
-                .color(MUTED),
-        );
-        if ui.checkbox(&mut self.repeat, "Repeat all").changed()
-            && let Some(playback) = &self.playback
-        {
-            playback.set_repeat(self.repeat);
-        }
-        ui.add_space(15.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Up next").size(17.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{}/32", self.queue.len())).size(11.0).color(MUTED));
+            });
+        });
+        ui.add_space(9.0);
         if self.queue.is_empty() {
-            ui.label(RichText::new("Nothing queued yet.").color(MUTED));
+            ui.label(RichText::new("Add a track from Discover.").size(12.0).color(MUTED));
             return;
         }
         let mut remove = None;
         let mut select = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, item) in self.queue.iter().enumerate() {
-                let fill = if index == self.selected { CARD } else { PANEL };
-                Frame::new()
-                    .fill(fill)
-                    .corner_radius(8)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if ui.button(format!("{:02}", index + 1)).clicked() {
+        for (index, item) in self.queue.iter().enumerate() {
+            let active = index == self.selected;
+            ui.push_id(("queue-row", index), |ui| {
+                Frame::new().fill(if active { CARD } else { PANEL }).corner_radius(10).inner_margin(7).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        self.artwork.cover(ui, cover_id(&item.entry), 37.0);
+                        let width = (ui.available_width() - 40.0).max(32.0);
+                        ui.allocate_ui_with_layout(vec2(width, 37.0), Layout::top_down(Align::Min), |ui| {
+                            if ui.add(egui::Button::new(RichText::new(&item.title).size(13.0).color(if active { ACCENT } else { TEXT }).strong())
+                                .frame(false).truncate()).on_hover_text(&item.title).clicked() {
                                 select = Some(index);
                             }
-                            ui.vertical(|ui| {
-                                if ui
-                                    .selectable_label(
-                                        index == self.selected,
-                                        RichText::new(&item.title).strong(),
-                                    )
-                                    .clicked()
-                                {
-                                    select = Some(index);
-                                }
-                                ui.label(RichText::new(&item.subtitle).small().color(MUTED));
-                            });
-                            if ui.button("×").clicked() {
-                                remove = Some(index);
-                            }
+                            clipped(ui, &item.subtitle, 10.0, MUTED, false);
                         });
+                        if icon_button(ui, Glyph::Close, "Remove track", true, false, 25.0) {
+                            remove = Some(index);
+                        }
                     });
-                ui.add_space(4.0);
-            }
-        });
+                });
+            });
+            ui.add_space(3.0);
+        }
         if let Some(index) = select {
-            self.selected = index;
-            if let Some(playback) = &self.playback {
-                if !playback.select(index) {
-                    self.notice = "Selected for next session".to_owned();
-                }
-            } else {
-                self.play();
-            }
+            self.select(index);
         }
         if let Some(index) = remove {
             if self.playback.as_ref().is_none_or(|p| p.remove(index)) {
@@ -460,81 +589,71 @@ impl Desktop {
                 self.notice = "Session is stopping; remove after cleanup.".to_owned();
             }
         }
+        self.notice_line(ui);
     }
 
     fn player(&mut self, ui: &mut Ui) {
         let busy = self.busy();
-        let paused = self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.phase == PlaybackPhase::Paused);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                if let Some(item) = self.queue.get(self.selected) {
-                    ui.label(RichText::new(&item.title).size(17.0).strong());
-                } else {
-                    ui.label(RichText::new("No track selected").size(17.0).strong());
-                }
-                ui.label(RichText::new(self.status()).color(ACCENT).small());
+        let paused = self.snapshot.as_ref().is_some_and(|s| s.phase == PlaybackPhase::Paused);
+        let mut toggle = false;
+        let mut previous = false;
+        let mut next = false;
+        let mut stop = false;
+        let mut repeat = false;
+        let item = self.queue.get(self.selected);
+        ui.columns(3, |cols| {
+            cols[0].horizontal(|ui| {
+                self.artwork.cover(ui, item.and_then(|q| cover_id(&q.entry)), 54.0);
+                ui.vertical(|ui| {
+                    clipped(ui, item.map_or("No track selected", |q| q.title.as_str()), 15.0, TEXT, true);
+                    clipped(ui, item.map_or("Discover music", |q| q.subtitle.as_str()), 11.0, MUTED, false);
+                });
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(egui::Slider::new(&mut self.volume, 0.0..=1.0).text("Volume"))
-                    .changed()
-                    && let Some(playback) = &self.playback
-                {
+            cols[1].with_layout(Layout::top_down(Align::Center), |ui| {
+                ui.horizontal(|ui| {
+                    previous = icon_button(ui, Glyph::Previous, "Previous track", busy, false, 34.0);
+                    toggle = icon_button(ui, if busy && !paused { Glyph::Pause } else { Glyph::Play },
+                        if busy && !paused { "Pause" } else { "Play / resume" }, busy || !self.queue.is_empty(), true, 46.0);
+                    next = icon_button(ui, Glyph::Next, "Next track", busy, false, 34.0);
+                    stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 30.0);
+                    repeat = icon_button(ui, Glyph::Repeat, if self.repeat { "Repeat all: on" } else { "Repeat all: off" }, true, self.repeat, 30.0);
+                });
+                ui.add_space(3.0);
+                ui.label(RichText::new(self.status()).size(10.0).color(MUTED));
+            });
+            cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().slider_width = 90.0;
+                if ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed()
+                    && let Some(playback) = &self.playback {
                     playback.set_volume(self.volume);
                 }
-                if ui.add_enabled(busy, egui::Button::new("Stop")).clicked() {
-                    self.command(PlaybackCommand::Stop);
-                }
-                if ui.add_enabled(busy, egui::Button::new("Next")).clicked() {
-                    self.command(PlaybackCommand::Next);
-                }
-                let label = if !busy {
-                    "Play"
-                } else if paused {
-                    "Resume"
-                } else {
-                    "Pause"
-                };
-                if ui
-                    .add_enabled(
-                        busy || !self.queue.is_empty(),
-                        egui::Button::new(label).fill(ACCENT),
-                    )
-                    .clicked()
-                {
-                    if !busy {
-                        self.play();
-                    } else if paused {
-                        self.command(PlaybackCommand::Resume);
-                    } else {
-                        self.command(PlaybackCommand::Pause);
-                    }
-                }
+                ui.label(RichText::new(format!("{}%", (self.volume * 100.0).round() as u32)).size(11.0).color(MUTED));
             });
         });
-        ui.add_space(8.0);
-        let (ms, duration) = self
-            .snapshot
-            .as_ref()
-            .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
-        if let Some(total) = duration.filter(|n| *n > 0) {
-            ui.add(
-                egui::ProgressBar::new((ms as f32 / total as f32).clamp(0.0, 1.0)).text(format!(
-                    "Decoded {} / {}",
-                    clock(ms),
-                    clock(total)
-                )),
-            );
-        } else {
-            ui.label(
-                RichText::new(format!("Decoded {} · duration unavailable", clock(ms)))
-                    .small()
-                    .color(MUTED),
-            );
+        if previous { self.command(PlaybackCommand::Previous); }
+        if next { self.command(PlaybackCommand::Next); }
+        if stop { self.command(PlaybackCommand::Stop); }
+        if repeat {
+            self.repeat = !self.repeat;
+            if let Some(playback) = &self.playback { playback.set_repeat(self.repeat); }
         }
+        if toggle {
+            if !busy { self.play(); } else if paused { self.command(PlaybackCommand::Resume); } else { self.command(PlaybackCommand::Pause); }
+        }
+        ui.add_space(8.0);
+        let (ms, duration) = self.snapshot.as_ref().map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
+            let width = (ui.available_width() - 58.0).max(0.0);
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 5.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 3, CARD);
+            if let Some(total) = duration.filter(|n| *n > 0) {
+                let fraction = (ms as f32 / total as f32).clamp(0.0, 1.0);
+                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height())), 3, ACCENT);
+            }
+            response.on_hover_text("Decoded audio position — seeking is not available yet");
+            ui.label(RichText::new(duration.map_or("--:--".to_owned(), clock)).size(11.0).color(MUTED));
+        });
     }
 }
 
@@ -546,6 +665,7 @@ fn clock(ms: u64) -> String {
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        self.poll_artwork(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -565,8 +685,8 @@ impl eframe::App for Desktop {
 pub fn run(entries: Vec<Entry>, smoke: bool) -> crate::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([920.0, 560.0]),
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([940.0, 600.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -578,8 +698,18 @@ pub fn run(entries: Vec<Entry>, smoke: bool) -> crate::Result<()> {
             visuals.panel_fill = BACK;
             visuals.window_fill = PANEL;
             visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-            visuals.override_text_color = Some(Color32::from_rgb(237, 238, 245));
+            visuals.widgets.inactive.bg_fill = CARD;
+            visuals.widgets.inactive.weak_bg_fill = CARD;
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(57, 50, 76);
+            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(57, 50, 76);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(71, 60, 95);
+            visuals.widgets.noninteractive.fg_stroke.color = TEXT;
             cc.egui_ctx.set_visuals(visuals);
+            cc.egui_ctx.style_mut(|style| {
+                style.spacing.item_spacing = vec2(8.0, 6.0);
+                style.spacing.button_padding = vec2(8.0, 5.0);
+                style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            });
             Ok(Box::new(Desktop::new(entries, smoke)))
         }),
     )
@@ -651,6 +781,10 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
         return Err("direct queue selection failed".into());
     }
     wait(2, true)?;
+    playback.command(PlaybackCommand::Previous);
+    wait(1, true)?;
+    playback.command(PlaybackCommand::Previous);
+    wait(2, true)?;
     playback.command(PlaybackCommand::Next);
     wait(1, true)?;
     if !playback.remove(0) {
@@ -713,7 +847,11 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| app.draw(ui));
-        assert!(!output.shapes.is_empty());
+        app.results.push(Track { id: "AAAAAAAAAAA".into(), title: "Long title ".repeat(18), artist: "Fixture artist".into() });
+        for page in [Page::Discover, Page::Queue, Page::Sources] {
+            app.page = page;
+            let output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
+            assert!(!output.shapes.is_empty());
+        }
     }
 }
