@@ -54,11 +54,7 @@ fn decode(bytes: Vec<u8>, edge: u32) -> Option<ColorImage> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(8 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader
-        .decode()
-        .ok()?
-        .thumbnail(edge, edge)
-        .into_rgba8();
+    let rgba = reader.decode().ok()?.thumbnail(edge, edge).into_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
@@ -114,7 +110,10 @@ impl ArtworkCache {
     fn request(&mut self, id: &str, edge: u32) {
         if self.wanted.len() < MAX_CACHE
             && valid_key(id)
-            && !self.wanted.iter().any(|key| key.id == id && key.edge >= edge)
+            && !self
+                .wanted
+                .iter()
+                .any(|key| key.id == id && key.edge >= edge)
         {
             self.wanted.push(Key {
                 id: id.to_owned(),
@@ -124,7 +123,7 @@ impl ArtworkCache {
     }
 
     fn insert(&mut self, ctx: &egui::Context, key: Key, image: ArtResult) {
-        let bytes = image.as_ref().map_or(0, |i| i.pixels.len() * 4);
+        let bytes = image.as_ref().map_or(0, |i| i.pixels().len() * 4);
         while self.bytes + bytes > CACHE_BYTES || self.cached.len() >= MAX_CACHE {
             let victim = self
                 .cached
@@ -177,13 +176,15 @@ impl ArtworkCache {
                 .wanted
                 .iter()
                 .find(|key| {
-                    !self.pending.iter().any(|(pending, _)| {
-                        pending.id == key.id && pending.edge >= key.edge
-                    }) && !self.cached.iter().any(|entry| {
-                        entry.key.id == key.id
-                            && entry.key.edge >= key.edge
-                            && (entry.texture.is_some() || entry.retry_at > now)
-                    })
+                    !self
+                        .pending
+                        .iter()
+                        .any(|(pending, _)| pending.id == key.id && pending.edge >= key.edge)
+                        && !self.cached.iter().any(|entry| {
+                            entry.key.id == key.id
+                                && entry.key.edge >= key.edge
+                                && (entry.texture.is_some() || entry.retry_at > now)
+                        })
                 })
                 .cloned()
             else {
@@ -213,13 +214,13 @@ impl ArtworkCache {
         }
         let edge = if size > 96.0 { LARGE } else { SMALL };
         let index = id.and_then(|id| {
-            self.cached
-                .iter()
-                .rposition(|entry| {
-                    entry.key.id == id && entry.key.edge >= edge && entry.texture.is_some()
-                })
+            self.cached.iter().rposition(|entry| {
+                entry.key.id == id && entry.key.edge >= edge && entry.texture.is_some()
+            })
         });
-        if index.is_none() && let Some(id) = id {
+        if index.is_none()
+            && let Some(id) = id
+        {
             self.request(id, edge);
         }
         // Touch only actual drawn covers, giving off-screen entries lower priority.

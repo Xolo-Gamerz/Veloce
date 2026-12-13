@@ -538,8 +538,14 @@ impl Desktop {
                 search.request_focus();
             }
             let submit = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if icon_button(ui, Glyph::Search, "Search", self.search.is_none(), false, 34.0)
-                || submit
+            if icon_button(
+                ui,
+                Glyph::Search,
+                "Search",
+                self.search.is_none(),
+                false,
+                34.0,
+            ) || submit
             {
                 self.start_search();
             }
@@ -585,13 +591,11 @@ impl Desktop {
                 } else if ui
                     .add_sized(
                         [ui.available_width(), 40.0],
-                        egui::Button::new(
-                            RichText::new(label).size(14.0).color(if active {
-                                ACCENT
-                            } else {
-                                TEXT
-                            }),
-                        )
+                        egui::Button::new(RichText::new(label).size(14.0).color(if active {
+                            ACCENT
+                        } else {
+                            TEXT
+                        }))
                         .fill(if active { HOVER } else { Color32::TRANSPARENT })
                         .corner_radius(24),
                     )
@@ -605,7 +609,11 @@ impl Desktop {
         }
         if !compact {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.label(RichText::new("Native desktop / v0.1").size(10.0).color(MUTED));
+                ui.label(
+                    RichText::new("Native desktop / v0.1")
+                        .size(10.0)
+                        .color(MUTED),
+                );
                 ui.label(RichText::new("Veloce Desktop").size(12.0).strong());
             });
         }
@@ -634,13 +642,17 @@ impl Desktop {
                         ui.label(RichText::new("BACK TO YOUR MUSIC").size(10.0).color(ACCENT));
                         clipped(
                             ui,
-                            recent.as_ref().map_or("Find your next favourite", |i| &i.title),
+                            recent
+                                .as_ref()
+                                .map_or("Find your next favourite", |i| &i.title),
                             24.0,
                             TEXT,
                             true,
                         );
                         ui.label(
-                            RichText::new("Continue where you left off.").size(12.0).color(MUTED),
+                            RichText::new("Continue where you left off.")
+                                .size(12.0)
+                                .color(MUTED),
                         );
                         ui.add_space(8.0);
                         play = ui
@@ -651,8 +663,8 @@ impl Desktop {
                                     } else {
                                         "Search music"
                                     })
-                                        .color(ON_ACCENT)
-                                        .strong(),
+                                    .color(ON_ACCENT)
+                                    .strong(),
                                 )
                                 .fill(ACCENT)
                                 .corner_radius(20),
@@ -679,14 +691,18 @@ impl Desktop {
             let mut selected = None;
             ui.horizontal_wrapped(|ui| {
                 for item in items {
-                    ui.allocate_ui_with_layout(vec2(width, width + 42.0), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(width);
-                        self.artwork.cover(ui, cover_key(&item).as_deref(), width);
-                        if ui.button(RichText::new(&item.title).size(13.0)).clicked() {
-                            selected = Some(item.clone());
-                        }
-                        clipped(ui, &item.subtitle, 11.0, MUTED, false);
-                    });
+                    ui.allocate_ui_with_layout(
+                        vec2(width, width + 42.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            self.artwork.cover(ui, cover_key(&item).as_deref(), width);
+                            if ui.button(RichText::new(&item.title).size(13.0)).clicked() {
+                                selected = Some(item.clone());
+                            }
+                            clipped(ui, &item.subtitle, 11.0, MUTED, false);
+                        },
+                    );
                 }
             });
             if let Some(item) = selected {
@@ -1306,7 +1322,8 @@ fn pane(
 ) {
     ui.painter().rect_filled(rect, 0, fill);
     if fill == PANEL {
-        ui.painter().rect_stroke(rect, 0, (1.0, LINE), egui::StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(rect, 0, (1.0, LINE), egui::StrokeKind::Inside);
     }
     let mut inner = child(ui, id, rect.shrink(padding));
     content(&mut inner);
@@ -1508,7 +1525,7 @@ mod tests {
 
     #[test]
     fn layout_builds_without_a_graphics_device() {
-        let mut app = Desktop::new(vec![Entry::File("example.m4a".into())], false);
+        let mut app = Desktop::new(vec![Entry::File("example.m4a".into())], true);
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
