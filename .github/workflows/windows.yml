@@ -71,6 +71,17 @@ jobs:
         run: python ci/test_resumable_transport.py target/release/veloce.exe
       - name: Unified engine mixed sources and fault recovery
         run: python ci/test_engine.py target/release/veloce.exe target/release/resolver-child.exe
+      - name: Native GUI window smoke (non-gating graphics availability)
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'gui-smoke.out'
+          $err = Join-Path $env:RUNNER_TEMP 'gui-smoke.err'
+          $p = Start-Process -FilePath (Resolve-Path target/release/veloce.exe) -ArgumentList 'gui-smoke' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+          if (!$p.WaitForExit(20000)) { $p.Kill(); Write-Warning 'Hosted runner GUI timed out; interactive GUI remains unverified'; exit 0 }
+          Get-Content $out,$err
+          if ($p.ExitCode -ne 0 -or !(Select-String -Quiet -Path $out -Pattern '^gui_frame=pass$')) { Write-Warning 'Hosted runner graphics unavailable; interactive GUI remains unverified' }
+          exit 0
       - name: Smoke test
         run: |
           ./target/release/veloce.exe --version

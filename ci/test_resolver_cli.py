@@ -411,6 +411,18 @@ def main():
         assert missed.returncode != 0 and "FaultInjectionNotReached" in missed.stderr, missed
         assert "youtube_full_track=pass" not in missed.stdout
         print("injected_recovery_fixture=PASS exact_offset=pass process_restart=pass telemetry=pass missed_fault=pass")
+        # Exercise the same in-process controller used by the GUI, not a
+        # subprocess-based UI shim. The fake child fails and replays a prefix.
+        gui_gate = root / "gui-engine.gate"
+        gui_gate.touch()
+        gui_result = subprocess.run([binary, "gui-engine-smoke", media, "yt:LLLLLLLLLLL"],
+                                    env=dict(bench_env, VELOCE_TEST_PIPE_GATE=str(gui_gate)),
+                                    capture_output=True, text=True, timeout=25)
+        assert gui_result.returncode == 0 and "gui_engine=pass" in gui_result.stdout, gui_result
+        gui_recovery = json.loads(next(line.split("=", 1)[1] for line in gui_result.stdout.splitlines()
+                                       if line.startswith("bench_recovery=")))
+        assert gui_recovery["attempts"] == 2 and gui_recovery["verified_prefix"] and gui_recovery["success"], gui_recovery
+        print("gui_engine_fixture=PASS local_audio=pass prefix_recovery=pass same_process_controller=pass")
         print("prefix_recovery_fixture=PASS exact_prefix=pass mismatch=pass denial=pass short_replay=pass retry_bound=pass")
         print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass startup_cancel=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")

@@ -22,6 +22,7 @@ struct State {
     track: usize,
     cancel: Option<Cancel>,
     decoded_ms: u64,
+    duration_ms: Option<u64>,
     phase: &'static str,
     sink: Option<Arc<Sink>>,
 }
@@ -31,6 +32,8 @@ struct Control {
     state: Mutex<State>,
     changed: Condvar,
     structured: bool,
+    gui: bool,
+    volume: Mutex<Option<f32>>,
 }
 
 impl Control {
@@ -56,6 +59,9 @@ impl Control {
     }
 
     fn emit(&self, legacy: String, mut event: Value) {
+        if self.gui {
+            return;
+        }
         if self.structured {
             event["version"] = json!(1);
             println!("{event}");
@@ -78,6 +84,7 @@ impl Control {
         } else if state.paused {
             sink.pause();
         }
+        sink.set_volume(self.volume.lock().unwrap().unwrap_or(1.0));
         state.sink = Some(sink);
     }
 
@@ -158,6 +165,7 @@ impl Control {
         state.sink = None;
         state.track = 0;
         state.decoded_ms = 0;
+        state.duration_ms = None;
         state.phase = "idle";
         state.paused = false;
         state.action
@@ -233,6 +241,7 @@ fn play_track(
         .total_duration()
         .map(|d| d.as_secs_f64())
         .filter(|d| *d > 0.0);
+    control.state.lock().unwrap().duration_ms = declared_duration.map(|seconds| (seconds * 1000.0) as u64);
     let rate = source.sample_rate();
     let channels = source.channels();
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
@@ -329,7 +338,7 @@ fn run_track(
         byte_len,
         hint,
         mut completion,
-    } = media::open(entry, |cancel| control.attach_cancel(cancel))?;
+    } = media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?;
     let decoded = play_track(control, reader, byte_len, hint, device);
     if control.action() != Action::Run {
         return Ok(None);
@@ -440,6 +449,135 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
         format!("session_finished completed={completed} skipped={skipped} quit={quit}"),
         json!({"event":"finished","completed":completed,"skipped":skipped,"quit":quit}),
     );
+    Ok(())
+}
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackCommand {
+    Pause,
+    Resume,
+    Next,
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaybackPhase {
+    Opening,
+    Playing,
+    Paused,
+    Recovering,
+    Stopping,
+    Finished,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct PlaybackSnapshot {
+    pub track: usize,
+    pub decoded_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub phase: PlaybackPhase,
+}
+
+pub struct GuiPlayback {
+    control: Arc<Control>,
+    outcome: Arc<Mutex<Option<PlaybackPhase>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl GuiPlayback {
+    pub fn start(entries: Vec<Entry>, volume: f32, headless: bool) -> Self {
+        let control = Arc::new(Control {
+            gui: true,
+            volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
+            ..Control::default()
+        });
+        let outcome = Arc::new(Mutex::new(None));
+        let c = control.clone();
+        let o = outcome.clone();
+        let worker = std::thread::spawn(move || {
+            let result = run_gui_queue(&c, &entries, headless);
+            let phase = match result {
+                Ok(()) => PlaybackPhase::Finished,
+                Err(error) => {
+                    let reason = if let Some(provider) = error.downcast_ref::<veloce::providers::ProviderError>() {
+                        format!("{provider:?}")
+                    } else if let Some(io) = error.downcast_ref::<io::Error>() {
+                        format!("Media I/O: {:?}", io.kind())
+                    } else {
+                        "Audio source or output device unavailable".to_owned()
+                    };
+                    PlaybackPhase::Failed(reason)
+                }
+            };
+            *o.lock().unwrap() = Some(phase);
+        });
+        Self { control, outcome, worker: Some(worker) }
+    }
+
+    pub fn command(&self, command: PlaybackCommand) {
+        self.control.command(match command {
+            PlaybackCommand::Pause => "pause",
+            PlaybackCommand::Resume => "resume",
+            PlaybackCommand::Next => "skip",
+            PlaybackCommand::Stop => "quit",
+        }, None);
+    }
+
+    pub fn set_volume(&self, value: f32) {
+        let state = self.control.state.lock().unwrap();
+        let value = value.clamp(0.0, 1.0);
+        *self.control.volume.lock().unwrap() = Some(value);
+        if let Some(sink) = &state.sink {
+            sink.set_volume(value);
+        }
+    }
+
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        let state = self.control.state.lock().unwrap();
+        let phase = self.outcome.lock().unwrap().clone().unwrap_or_else(|| {
+            if state.action == Action::Quit {
+                PlaybackPhase::Stopping
+            } else if state.paused {
+                PlaybackPhase::Paused
+            } else if state.cancel.as_ref().is_some_and(Cancel::recovering) {
+                PlaybackPhase::Recovering
+            } else if state.phase == "playing" {
+                PlaybackPhase::Playing
+            } else {
+                PlaybackPhase::Opening
+            }
+        });
+        PlaybackSnapshot { track: state.track, decoded_ms: state.decoded_ms, duration_ms: state.duration_ms, phase }
+    }
+}
+
+impl Drop for GuiPlayback {
+    fn drop(&mut self) {
+        self.command(PlaybackCommand::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run_gui_queue(control: &Control, entries: &[Entry], headless: bool) -> crate::Result<()> {
+    let output = if headless { None } else { Some(OutputStreamBuilder::open_default_stream()?) };
+    let device = output.as_ref().map(|stream| stream.mixer());
+    for (index, entry) in entries.iter().enumerate() {
+        if !control.begin(index + 1) {
+            break;
+        }
+        let result = run_track(control, entry, device);
+        match control.end() {
+            Action::Quit => break,
+            Action::Skip => continue,
+            Action::Run => {
+                let Some(_) = result? else { return Err("track ended without PCM".into()); };
+            }
+        }
+    }
     Ok(())
 }
 

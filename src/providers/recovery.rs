@@ -4,6 +4,7 @@ use super::{PipeAudioReader, ProviderError, Result, YtDlpCliResolver, pipe_buffe
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -43,6 +44,7 @@ struct Stats {
     injection_queue_bytes: Option<usize>,
     recovery_ms: Option<u128>,
     recovery_started: Option<Instant>,
+    recovering: Arc<AtomicBool>,
 }
 
 pub struct RecoveringAudio {
@@ -51,10 +53,19 @@ pub struct RecoveringAudio {
     worker: Option<JoinHandle<()>>,
     result: mpsc::Receiver<Result<(f64, usize)>>,
     monitor: Option<telemetry::Monitor>,
+    recovering: Arc<AtomicBool>,
 }
 
 impl RecoveringAudio {
     pub fn open(id: &str, inject_after: Option<u64>) -> Result<Self> {
+        Self::open_inner(id, inject_after, true)
+    }
+
+    pub fn open_for_engine(id: &str) -> Result<Self> {
+        Self::open_inner(id, None, false)
+    }
+
+    fn open_inner(id: &str, inject_after: Option<u64>, benchmark: bool) -> Result<Self> {
         if inject_after.is_some_and(|n| !(1024..=MAX_REPLAY_BYTES).contains(&n)) {
             return Err(ProviderError::InvalidInput);
         }
@@ -72,10 +83,12 @@ impl RecoveringAudio {
         let worker_active = active.clone();
         let (tx, result) = mpsc::sync_channel(1);
         let jobs = Arc::new(Mutex::new(telemetry::RecoveryJobs::default()));
-        let monitor = telemetry::Monitor::start_recovery(jobs.clone());
+        let monitor = benchmark.then(|| telemetry::Monitor::start_recovery(jobs.clone()));
+        let recovering = Arc::new(AtomicBool::new(false));
+        let worker_recovering = recovering.clone();
         let worker = std::thread::spawn(move || {
             let mut prefix = Prefix::default();
-            let mut stats = Stats::default();
+            let mut stats = Stats { recovering: worker_recovering, ..Stats::default() };
             let outcome = run(
                 &id,
                 &producer,
@@ -85,6 +98,7 @@ impl RecoveringAudio {
                 &mut prefix,
                 &mut stats,
             );
+            stats.recovering.store(false, Ordering::Release);
             jobs.lock().unwrap().done();
             println!(
                 "bench_recovery={}",
@@ -113,12 +127,17 @@ impl RecoveringAudio {
             active,
             worker: Some(worker),
             result,
-            monitor: Some(monitor),
+            monitor,
+            recovering,
         })
     }
 
     pub fn reader(&self) -> PipeAudioReader {
         self.reader.clone()
+    }
+
+    pub fn recovery_flag(&self) -> Arc<AtomicBool> {
+        self.recovering.clone()
     }
 
     pub fn mark_playing(&self) {
@@ -220,6 +239,7 @@ fn run(
                     prefix.verify(&replay)?;
                     verified = true;
                     stats.verified_prefix = true;
+                    stats.recovering.store(false, Ordering::Release);
                     stats.recovery_ms = stats
                         .recovery_started
                         .map(|start| start.elapsed().as_millis());
@@ -281,6 +301,7 @@ fn run(
                     && !producer.is_cancelled() =>
             {
                 first_duration = duration;
+                stats.recovering.store(true, Ordering::Release);
                 stats.recovery_started.get_or_insert_with(Instant::now);
                 eprintln!(
                     "recovery_restart reason={error} prefix_bytes={}",
