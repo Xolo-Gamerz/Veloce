@@ -1,4 +1,5 @@
 //! Provider-neutral contract shared by catalog adapters and the audio engine.
+pub mod catalog;
 pub mod direct;
 #[cfg(windows)]
 pub mod external;

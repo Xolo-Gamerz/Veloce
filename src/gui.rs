@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Ui, vec2};
 mod art;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use veloce::providers::{MusicProvider, ProviderError, Track};
+use veloce::providers::{ProviderError, catalog::Song};
 
 const BACK: Color32 = Color32::from_rgb(15, 15, 21);
 const PANEL: Color32 = Color32::from_rgb(22, 22, 30);
@@ -20,12 +20,6 @@ enum Page {
     Discover,
     Queue,
     Sources,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CatalogMode {
-    Songs,
-    Videos,
 }
 
 #[derive(Clone, Copy)]
@@ -135,6 +129,10 @@ fn clipped(ui: &mut Ui, text: &str, size: f32, color: Color32, strong: bool) {
     ui.add(egui::Label::new(if strong { label.strong() } else { label }).truncate());
 }
 
+fn cover_key(item: &Queued) -> Option<String> {
+    item.artwork.clone().or_else(|| cover_id(&item.entry).map(str::to_owned))
+}
+
 fn cover_id(entry: &Entry) -> Option<&str> {
     match entry {
         Entry::External(id) => Some(id),
@@ -147,6 +145,8 @@ struct Queued {
     entry: Entry,
     title: String,
     subtitle: String,
+    artwork: Option<String>,
+    duration_ms: Option<u64>,
 }
 
 impl From<Entry> for Queued {
@@ -170,6 +170,8 @@ impl From<Entry> for Queued {
             entry,
             title,
             subtitle,
+            artwork: None,
+            duration_ms: None,
         }
     }
 }
@@ -177,7 +179,6 @@ impl From<Entry> for Queued {
 struct Desktop {
     queue: Vec<Queued>,
     page: Page,
-    catalog_mode: CatalogMode,
     artwork: art::ArtworkCache,
     selected: usize,
     repeat: bool,
@@ -185,8 +186,8 @@ struct Desktop {
     snapshot: Option<PlaybackSnapshot>,
     source: String,
     query: String,
-    results: Vec<Track>,
-    search: Option<mpsc::Receiver<Result<Vec<Track>, String>>>,
+    results: Vec<Song>,
+    search: Option<mpsc::Receiver<Result<Vec<Song>, String>>>,
     search_status: String,
     notice: String,
     volume: f32,
@@ -199,7 +200,6 @@ impl Desktop {
         Self {
             queue: entries.into_iter().map(Queued::from).collect(),
             page: Page::Discover,
-            catalog_mode: CatalogMode::Songs,
             artwork: art::ArtworkCache::default(),
             selected: 0,
             repeat: true,
@@ -296,7 +296,7 @@ impl Desktop {
         }
     }
 
-    fn play_result(&mut self, track: Track, immediate: bool) {
+    fn play_result(&mut self, track: Song, immediate: bool) {
         let Ok(id) = crate::youtube_input::video_id(&track.id) else {
             return;
         };
@@ -314,6 +314,8 @@ impl Desktop {
             entry: Entry::External(id),
             title: track.title,
             subtitle: track.artist,
+            artwork: track.artwork,
+            duration_ms: track.duration_ms,
         });
         if immediate && self.queue.len() > index {
             self.select(index);
@@ -375,26 +377,10 @@ impl Desktop {
         self.search = Some(rx);
         self.results.clear();
         self.search_status = "Searching...".to_owned();
-        let mode = self.catalog_mode;
         std::thread::spawn(move || {
-            let result = match mode {
-                CatalogMode::Songs => {
-                    #[cfg(feature = "lean-provider")]
-                    {
-                        veloce::providers::youtube::LeanProvider::new()
-                            .and_then(|mut provider| provider.search_songs(&query))
-                    }
-                    #[cfg(not(feature = "lean-provider"))]
-                    {
-                        Err(ProviderError::InvalidInput)
-                    }
-                }
-                CatalogMode::Videos => {
-                    veloce::providers::external::YtDlpCliResolver::from_env().search(&query)
-                }
-            };
+            let result = veloce::providers::external::search_music(&query, false).map(|report| report.songs);
             let result = result.map_err(|error| match error {
-                    ProviderError::BootstrapMissing => "Music catalog configuration unavailable. Videos is a separate general search mode.".to_owned(),
+                    ProviderError::UnsupportedCatalogVersion => "This build does not include the music catalog.".to_owned(),
                     ProviderError::ResolverMissing => {
                         "Search unavailable: yt-dlp.exe not found".to_owned()
                     }
@@ -430,11 +416,7 @@ impl Desktop {
         // Each pane owns a disjoint clipping rectangle.
         let bounds = ui.available_rect_before_wrap();
         let panes = ShellRects::new(bounds);
-        self.artwork.begin_frame(
-            self.queue
-                .get(self.selected)
-                .and_then(|q| cover_id(&q.entry)),
-        );
+        self.artwork.begin_frame(self.queue.get(self.selected).and_then(cover_key).as_deref());
         ui.painter().rect_filled(bounds, 0, BACK);
         pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| {
             self.navigation(ui)
@@ -554,26 +536,7 @@ impl Desktop {
                 });
             });
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let old = self.catalog_mode;
-            ui.add_enabled_ui(self.search.is_none(), |ui| {
-                ui.selectable_value(&mut self.catalog_mode, CatalogMode::Songs, "Songs");
-                ui.selectable_value(&mut self.catalog_mode, CatalogMode::Videos, "Videos");
-            });
-            if old != self.catalog_mode {
-                self.results.clear();
-                self.search_status.clear();
-                self.start_search();
-            }
-        });
-        ui.label(
-            RichText::new(match self.catalog_mode {
-                CatalogMode::Songs => "Music catalog · audio tracks",
-                CatalogMode::Videos => "General YouTube · videos and edits may appear",
-            })
-            .size(11.0)
-            .color(MUTED),
-        );
+        ui.label(RichText::new("Songs · YouTube Music catalog").size(11.0).color(MUTED));
         ui.add_space(12.0);
         if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
             Frame::new()
@@ -635,7 +598,7 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            self.artwork.cover(ui, Some(&track.id), 48.0);
+                            self.artwork.cover(ui, Some(track.artwork.as_deref().unwrap_or(&track.id)), 48.0);
                             let width = (ui.available_width() - 88.0).max(36.0);
                             ui.allocate_ui_with_layout(
                                 vec2(width, 48.0),
@@ -643,7 +606,16 @@ impl Desktop {
                                 |ui| {
                                     ui.set_width(width);
                                     clipped(ui, &track.title, 14.0, TEXT, true);
-                                    clipped(ui, &track.artist, 11.0, MUTED, false);
+                                    let mut detail = track.artist.clone();
+                                    if let Some(album) = &track.album {
+                                        detail.push_str("  ·  ");
+                                        detail.push_str(album);
+                                    }
+                                    if let Some(ms) = track.duration_ms {
+                                        detail.push_str("  ·  ");
+                                        detail.push_str(&clock(ms));
+                                    }
+                                    clipped(ui, &detail, 11.0, MUTED, false);
                                 },
                             );
                             if icon_button(ui, Glyph::Play, "Play now", true, false, 32.0) {
@@ -733,7 +705,7 @@ impl Desktop {
         let size = ui.available_width().min(250.0);
         let item = self.queue.get(self.selected);
         self.artwork
-            .cover(ui, item.and_then(|q| cover_id(&q.entry)), size);
+            .cover(ui, item.and_then(cover_key).as_deref(), size);
         ui.add_space(12.0);
         clipped(
             ui,
@@ -800,7 +772,7 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            self.artwork.cover(ui, cover_id(&item.entry), 37.0);
+                            self.artwork.cover(ui, cover_key(item).as_deref(), 37.0);
                             let width = (ui.available_width() - 40.0).max(32.0);
                             ui.allocate_ui_with_layout(
                                 vec2(width, 37.0),
@@ -863,7 +835,7 @@ impl Desktop {
         let mut metadata = child(ui, "track-info", bar.info);
         metadata.horizontal(|ui| {
             self.artwork
-                .cover(ui, item.and_then(|q| cover_id(&q.entry)), 48.0);
+                .cover(ui, item.and_then(cover_key).as_deref(), 48.0);
             let width = ui.available_width().max(0.0);
             ui.vertical(|ui| {
                 ui.set_width(width);
@@ -972,6 +944,7 @@ impl Desktop {
             .snapshot
             .as_ref()
             .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
+        let duration = duration.or_else(|| self.queue.get(self.selected).and_then(|q| q.duration_ms));
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
@@ -1289,10 +1262,13 @@ mod tests {
             )),
             ..Default::default()
         };
-        app.results.push(Track {
+        app.results.push(Song {
             id: "AAAAAAAAAAA".into(),
             title: "Long title ".repeat(18),
             artist: "Fixture artist".into(),
+            album: Some("Fixture album".into()),
+            duration_ms: Some(180_000),
+            artwork: None,
         });
         for page in [Page::Discover, Page::Queue, Page::Sources] {
             app.page = page;

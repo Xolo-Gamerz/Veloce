@@ -47,10 +47,16 @@ fn decode(bytes: Vec<u8>) -> Option<ColorImage> {
     ))
 }
 
+fn valid_key(key: &str) -> bool {
+    valid_id(key) || veloce::providers::catalog::artwork_url(key).is_some()
+}
+
 fn fetch(id: &str) -> Option<ColorImage> {
-    if !valid_id(id) {
-        return None;
-    }
+    let url = if valid_id(id) {
+        format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
+    } else {
+        veloce::providers::catalog::artwork_url(id)?
+    };
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
@@ -58,7 +64,7 @@ fn fetch(id: &str) -> Option<ColorImage> {
         .build()
         .ok()?;
     let response = client
-        .get(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+        .get(url)
         .send()
         .ok()?;
     if !response.status().is_success()
@@ -85,7 +91,7 @@ impl ArtworkCache {
     }
 
     fn request(&mut self, id: &str) {
-        if self.wanted.len() < MAX_CACHE && valid_id(id) && !self.wanted.iter().any(|key| key == id)
+        if self.wanted.len() < MAX_CACHE && valid_key(id) && !self.wanted.iter().any(|key| key == id)
         {
             self.wanted.push(id.to_owned());
         }
@@ -117,7 +123,7 @@ impl ArtworkCache {
         if let Some(id) = self
             .wanted
             .iter()
-            .find(|id| valid_id(id) && !self.cached.iter().any(|(key, _)| key == *id))
+            .find(|id| valid_key(id) && !self.cached.iter().any(|(key, _)| key == *id))
         {
             let id = id.clone();
             let (tx, rx) = mpsc::sync_channel(1);

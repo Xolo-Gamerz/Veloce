@@ -860,6 +860,28 @@ fn drain(mut input: impl Read) -> io::Result<(Vec<u8>, bool)> {
     }
 }
 
+/// One catalog-only child, using the same bounded output and job supervisor
+/// as metadata search. Never acquires the audio-resolver lock.
+pub fn search_music(query: &str, fixture: bool) -> Result<super::catalog::CatalogReport> {
+    if !super::catalog::valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    let exe = std::env::current_exe().map_err(|_| ProviderError::ResolverMissing)?;
+    let mut command = Command::new(exe);
+    command.arg(if fixture { "catalog-worker-fixture" } else { "catalog-worker" }).arg(query);
+    let started = Instant::now();
+    let output = execute_with_gate(command, TIMEOUT, &SEARCH_FLIGHT)?;
+    let report = super::catalog::decode(&output.stdout)?;
+    eprintln!("catalog_resources={}", serde_json::json!({
+        "elapsed_ms":started.elapsed().as_millis(),
+        "worker_elapsed_ms":report.worker_elapsed_ms,
+        "worker_peak_ws_bytes":report.worker_peak_ws_bytes,
+        "worker_job_peak_commit_bytes":output.peak_commit,
+        "songs":report.songs.len(),
+    }));
+    Ok(report)
+}
+
 fn execute(command: Command, timeout: Duration) -> Result<Output> {
     execute_with_gate(command, timeout, &SINGLE_FLIGHT)
 }

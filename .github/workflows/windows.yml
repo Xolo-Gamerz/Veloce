@@ -63,8 +63,18 @@ jobs:
           cache-all-crates: true
           save-if: "true"
           cache-on-failure: false
-      - name: Release tests and executable
-        run: cargo test --release --locked
+      - name: Release tests and executable (music catalog enabled)
+        run: cargo test --release --locked --features catalog
+      - name: Catalog-enabled native lint
+        run: cargo clippy --release --locked --features catalog --bin veloce --lib -- -D warnings
+      - name: Catalog worker subprocess contract (offline)
+        shell: pwsh
+        run: |
+          $result = & ./target/release/veloce.exe songs-search-fixture fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Catalog worker failed' }
+          if (@($result).Count -ne 1 -or $result -ne 'AAAAAAAAAAA | Fixture song | Fixture artist | Fixture album | 180s | cover=true') { throw "Unexpected song metadata: $result" }
+          $result
+          Write-Host 'catalog_worker_fixture=PASS'
       - name: External resolver subprocess contract (offline)
         run: |
           rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o target/release/resolver-child.exe

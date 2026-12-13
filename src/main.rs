@@ -29,7 +29,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce gui [file|authorized-https-url|yt:authorized-id ...]\n       veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-external-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Veloce 0.1.0\nUsage: veloce gui [file|authorized-https-url|yt:authorized-id ...]\n       veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-external-search <query>\n       veloce songs-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(windows)]
     if command.is_none() || command.as_deref() == Some(OsStr::new("gui")) {
@@ -99,6 +99,33 @@ fn run() -> Result<()> {
                 return Err(format!("resumable media read failed ({kind})").into());
             }
             result?;
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Some(mode @ ("catalog-worker" | "catalog-worker-fixture" | "songs-search" | "songs-search-fixture")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        let query = args.next().ok_or("missing query")?;
+        let query = query.to_str().ok_or("invalid query")?;
+        if args.next().is_some() {
+            return Err("expected exactly one query".into());
+        }
+        if mode.starts_with("catalog-worker") {
+            let started = std::time::Instant::now();
+            let result = if mode == "catalog-worker-fixture" {
+                veloce::providers::catalog::fixture()
+            } else {
+                veloce::providers::catalog::search(query)
+            };
+            let peak = windows::snapshot().ok().and_then(|s| s["peak_working_set_bytes"].as_u64());
+            println!("{}", veloce::providers::catalog::encode(result, peak, started.elapsed().as_millis()));
+        } else {
+            let report = veloce::providers::external::search_music(query, mode == "songs-search-fixture")?;
+            for song in report.songs {
+                println!("{} | {} | {} | {} | {}s | cover={}", song.id, song.title, song.artist,
+                    song.album.as_deref().unwrap_or("-"), song.duration_ms.unwrap_or(0) / 1000, song.artwork.is_some());
+            }
         }
         return Ok(());
     }
