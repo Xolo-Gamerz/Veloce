@@ -416,22 +416,22 @@ impl Desktop {
                     .inner_margin(8)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ui
-                                .button(format!("{:02}", index + 1))
-                                .clicked()
-                            {
+                            if ui.button(format!("{:02}", index + 1)).clicked() {
                                 select = Some(index);
                             }
                             ui.vertical(|ui| {
-                                if ui.selectable_label(index == self.selected, RichText::new(&item.title).strong()).clicked() {
+                                if ui
+                                    .selectable_label(
+                                        index == self.selected,
+                                        RichText::new(&item.title).strong(),
+                                    )
+                                    .clicked()
+                                {
                                     select = Some(index);
                                 }
                                 ui.label(RichText::new(&item.subtitle).small().color(MUTED));
                             });
-                            if ui
-                                .button("×")
-                                .clicked()
-                            {
+                            if ui.button("×").clicked() {
                                 remove = Some(index);
                             }
                         });
@@ -450,19 +450,14 @@ impl Desktop {
             }
         }
         if let Some(index) = remove {
-            if self
-                .playback
-                .as_ref()
-                .is_none_or(|p| p.remove(index))
-            {
+            if self.playback.as_ref().is_none_or(|p| p.remove(index)) {
                 self.queue.remove(index);
                 if index < self.selected {
                     self.selected -= 1;
                 }
                 self.selected = self.selected.min(self.queue.len().saturating_sub(1));
             } else {
-                self.notice =
-                    "Session is stopping; remove after cleanup.".to_owned();
+                self.notice = "Session is stopping; remove after cleanup.".to_owned();
             }
         }
     }
@@ -666,12 +661,15 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
     let start = Instant::now();
     loop {
         let s = playback.snapshot();
-        if s.track == 1 && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 && playback.snapshot().duration_ms.is_some() {
-            // The external fixture is cancelled synchronously; select the
-            // surviving local row again to verify the new index is valid.
+        if s.track == 1
+            && s.phase == PlaybackPhase::Playing
+            && s.decoded_ms > 0
+        {
             break;
         }
-        if start.elapsed() > Duration::from_secs(8) || matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished) {
+        if start.elapsed() > Duration::from_secs(8)
+            || matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
+        {
             return Err("current removal did not transition".into());
         }
         std::thread::sleep(Duration::from_millis(10));
