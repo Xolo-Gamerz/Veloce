@@ -8,7 +8,7 @@ fn main() {
         assert!(args.iter().any(|arg| arg == "--flat-playlist"));
         assert!(args.iter().any(|arg| arg == "--simulate"));
         assert!(args.windows(2).any(|pair| pair[0] == "--playlist-end" && pair[1] == "20"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--print" && pair[1] == "%(id,title,channel,uploader)j"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--print" && pair[1] == include_str!("../../src/providers/search_template.txt")));
         assert!(args.windows(2).any(|pair| pair[0] == "--extractor-retries" && pair[1] == "0"));
         assert!(!args.iter().any(|arg| arg == "-o" || arg == "--no-simulate" || arg == "-f"));
         match query {

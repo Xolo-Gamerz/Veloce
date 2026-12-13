@@ -30,6 +30,7 @@ pub use recovery::RecoveringAudio;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
+const SEARCH_TEMPLATE: &str = include_str!("search_template.txt");
 const INJECTED_EXIT: u32 = 0x5645;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -95,12 +96,14 @@ impl MusicProvider for YtDlpCliResolver {
             "--playlist-end",
             "20",
             "--print",
-            "%(id,title,channel,uploader)j",
+            SEARCH_TEMPLATE,
             "--",
         ]);
         command.arg(format!("ytsearch20:{query}"));
         let output = execute(command, TIMEOUT)?;
-        let tracks = parse_catalog_lines(&output.stdout)?;
+        let tracks = parse_catalog_lines(&output.stdout).inspect_err(|_| {
+            eprintln!("catalog_failure=invalid_metadata bytes={}", output.stdout.len());
+        })?;
         self.last_peak_commit = Some(output.peak_commit);
         Ok(tracks)
     }
@@ -963,6 +966,7 @@ mod tests {
         assert_eq!(tracks[1].title.len(), 160);
         assert!(!format!("{tracks:?}").contains("secret"));
         assert!(parse_catalog_lines(b"bad JSON").is_err());
+        assert!(parse_catalog_lines(br#""AAAAAAAAAAA""#).is_err());
         assert!(parse_catalog_lines(b"").unwrap().is_empty());
     }
 
