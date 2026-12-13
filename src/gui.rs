@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Ui, vec2};
 mod art;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use veloce::providers::{ProviderError, catalog::Song};
+use veloce::providers::{MusicProvider, ProviderError, catalog::Song};
 
 const BACK: Color32 = Color32::from_rgb(15, 15, 21);
 const PANEL: Color32 = Color32::from_rgb(22, 22, 30);
