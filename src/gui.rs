@@ -661,10 +661,7 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
     let start = Instant::now();
     loop {
         let s = playback.snapshot();
-        if s.track == 1
-            && s.phase == PlaybackPhase::Playing
-            && s.decoded_ms > 0
-        {
+        if s.track == 1 && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 {
             break;
         }
         if start.elapsed() > Duration::from_secs(8)
