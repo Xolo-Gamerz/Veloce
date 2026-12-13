@@ -2,21 +2,39 @@
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Ui, vec2};
 use std::collections::VecDeque;
 use std::io::{Cursor, Read};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
-const MAX_CACHE: usize = 32;
+const MAX_CACHE: usize = 128;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PENDING: usize = 3;
+const RETRY_AFTER: Duration = Duration::from_secs(30);
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_DIMENSION: u32 = 1024;
-const TEXTURE_EDGE: u32 = 256;
+const SMALL: u32 = 96;
+const LARGE: u32 = 256;
 
-type ArtResult = (String, Option<ColorImage>);
+#[derive(Clone, PartialEq, Eq)]
+struct Key {
+    id: String,
+    edge: u32,
+}
+
+type ArtResult = Option<ColorImage>;
+
+struct Cached {
+    key: Key,
+    texture: Option<TextureHandle>,
+    bytes: usize,
+    retry_at: Instant,
+}
 
 #[derive(Default)]
 pub struct ArtworkCache {
-    cached: VecDeque<(String, Option<TextureHandle>)>,
-    pending: Option<mpsc::Receiver<ArtResult>>,
-    wanted: Vec<String>,
+    cached: VecDeque<Cached>,
+    pending: Vec<(Key, mpsc::Receiver<ArtResult>)>,
+    wanted: Vec<Key>,
+    bytes: usize,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -26,7 +44,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn decode(bytes: Vec<u8>) -> Option<ColorImage> {
+fn decode(bytes: Vec<u8>, edge: u32) -> Option<ColorImage> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
@@ -39,7 +57,7 @@ fn decode(bytes: Vec<u8>) -> Option<ColorImage> {
     let rgba = reader
         .decode()
         .ok()?
-        .thumbnail(TEXTURE_EDGE, TEXTURE_EDGE)
+        .thumbnail(edge, edge)
         .into_rgba8();
     Some(ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
@@ -51,18 +69,24 @@ fn valid_key(key: &str) -> bool {
     valid_id(key) || veloce::providers::catalog::artwork_url(key).is_some()
 }
 
-fn fetch(id: &str) -> Option<ColorImage> {
+fn fetch(key: &Key) -> Option<ColorImage> {
+    let id = &key.id;
     let url = if valid_id(id) {
         format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
     } else {
         veloce::providers::catalog::artwork_url(id)?
     };
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok()?;
+    static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
     let response = client.get(url).send().ok()?;
     if !response.status().is_success()
         || response
@@ -76,61 +100,104 @@ fn fetch(id: &str) -> Option<ColorImage> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
-    decode(bytes)
+    decode(bytes, key.edge)
 }
 
 impl ArtworkCache {
     pub fn begin_frame(&mut self, selected: Option<&str>) {
         self.wanted.clear();
         if let Some(id) = selected {
-            self.request(id);
+            self.request(id, LARGE);
         }
     }
 
-    fn request(&mut self, id: &str) {
+    fn request(&mut self, id: &str, edge: u32) {
         if self.wanted.len() < MAX_CACHE
             && valid_key(id)
-            && !self.wanted.iter().any(|key| key == id)
+            && !self.wanted.iter().any(|key| key.id == id && key.edge >= edge)
         {
-            self.wanted.push(id.to_owned());
+            self.wanted.push(Key {
+                id: id.to_owned(),
+                edge,
+            });
         }
+    }
+
+    fn insert(&mut self, ctx: &egui::Context, key: Key, image: ArtResult) {
+        let bytes = image.as_ref().map_or(0, |i| i.pixels.len() * 4);
+        while self.bytes + bytes > CACHE_BYTES || self.cached.len() >= MAX_CACHE {
+            let victim = self
+                .cached
+                .iter()
+                .position(|entry| !self.wanted.contains(&entry.key))
+                .unwrap_or(0);
+            if let Some(old) = self.cached.remove(victim) {
+                self.bytes -= old.bytes;
+            } else {
+                break;
+            }
+        }
+        if bytes > CACHE_BYTES {
+            return;
+        }
+        let texture = image.map(|image| {
+            ctx.load_texture(
+                format!("cover-{}-{}", key.id, key.edge),
+                image,
+                TextureOptions::LINEAR,
+            )
+        });
+        self.bytes += bytes;
+        self.cached.push_back(Cached {
+            key,
+            texture,
+            bytes,
+            retry_at: Instant::now() + RETRY_AFTER,
+        });
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok((id, image)) => {
-                    let texture = image.map(|image| {
-                        ctx.load_texture(format!("cover-{id}"), image, TextureOptions::LINEAR)
-                    });
-                    if self.cached.len() >= MAX_CACHE {
-                        // Prefer evicting an image that is not currently visible.
-                        let victim = self
-                            .cached
-                            .iter()
-                            .position(|(id, _)| !self.wanted.contains(id))
-                            .unwrap_or(0);
-                        self.cached.remove(victim);
-                    }
-                    self.cached.push_back((id, texture));
-                    self.pending = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
-                Err(mpsc::TryRecvError::Empty) => return,
+        let mut i = 0;
+        while i < self.pending.len() {
+            let result = match self.pending[i].1.try_recv() {
+                Ok(image) => Some(image),
+                Err(mpsc::TryRecvError::Disconnected) => Some(None),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(image) = result {
+                let (key, _) = self.pending.swap_remove(i);
+                self.insert(ctx, key, image);
+            } else {
+                i += 1;
             }
         }
-        if let Some(id) = self
-            .wanted
-            .iter()
-            .find(|id| valid_key(id) && !self.cached.iter().any(|(key, _)| key == *id))
-        {
-            let id = id.clone();
+        while self.pending.len() < MAX_PENDING {
+            let now = Instant::now();
+            let Some(key) = self
+                .wanted
+                .iter()
+                .find(|key| {
+                    !self.pending.iter().any(|(pending, _)| pending.id == key.id && pending.edge >= key.edge)
+                        && !self.cached.iter().any(|entry| {
+                            entry.key.id == key.id && entry.key.edge >= key.edge && (entry.texture.is_some() || entry.retry_at > now)
+                        })
+                })
+                .cloned()
+            else {
+                break;
+            };
+            if let Some(index) = self.cached.iter().position(|entry| entry.key == key)
+                && let Some(old) = self.cached.remove(index)
+            {
+                self.bytes -= old.bytes;
+            }
             let (tx, rx) = mpsc::sync_channel(1);
-            self.pending = Some(rx);
+            let worker_key = key.clone();
+            self.pending.push((key, rx));
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                let result = fetch(&id);
-                let _ = tx.send((id, result));
+                let result = fetch(&worker_key);
+                let _ = tx.send(result);
                 ctx.request_repaint();
             });
         }
@@ -141,13 +208,29 @@ impl ArtworkCache {
         if !ui.is_rect_visible(rect) {
             return;
         }
-        if let Some(id) = id {
-            self.request(id);
+        let edge = if size > 96.0 { LARGE } else { SMALL };
+        let index = id.and_then(|id| {
+            self.cached
+                .iter()
+                .rposition(|entry| {
+                    entry.key.id == id && entry.key.edge >= edge && entry.texture.is_some()
+                })
+        });
+        if index.is_none()
+            && let Some(id) = id
+        {
+            self.request(id, edge);
+        }
+        // Touch only actual drawn covers, giving off-screen entries lower priority.
+        if let Some(index) = index
+            && let Some(entry) = self.cached.remove(index)
+        {
+            self.cached.push_back(entry);
         }
         let painter = ui.painter();
-        if let Some(texture) = id
-            .and_then(|id| self.cached.iter().find(|(key, _)| key == id))
-            .and_then(|(_, image)| image.as_ref())
+        if let Some(texture) = index
+            .and_then(|_| self.cached.back())
+            .and_then(|entry| entry.texture.as_ref())
         {
             let dimensions = texture.resolution_vec2();
             let aspect = dimensions.x / dimensions.y;
@@ -178,23 +261,44 @@ mod tests {
     fn visible_requests_are_bounded_deduplicated_and_reset() {
         let mut cache = ArtworkCache::default();
         cache.begin_frame(Some("AAAAAAAAAAA"));
-        cache.request("AAAAAAAAAAA");
-        for i in 0..40 {
-            cache.request(&format!("{i:011}"));
+        cache.request("AAAAAAAAAAA", LARGE);
+        for i in 0..150 {
+            cache.request(&format!("{i:011}"), SMALL);
         }
         assert_eq!(cache.wanted.len(), MAX_CACHE);
-        assert_eq!(cache.wanted[0], "AAAAAAAAAAA");
+        assert_eq!(cache.wanted[0].id, "AAAAAAAAAAA");
         cache.begin_frame(Some("BBBBBBBBBBB"));
-        cache.request("CCCCCCCCCCC");
-        assert_eq!(cache.wanted, ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
+        cache.request("CCCCCCCCCCC", SMALL);
+        assert_eq!(cache.wanted.len(), 2);
+        assert_eq!(cache.wanted[0].id, "BBBBBBBBBBB");
+        assert_eq!(cache.wanted[1].id, "CCCCCCCCCCC");
     }
 
     #[test]
     fn rejects_untrusted_ids_and_oversized_images() {
         assert!(valid_id("wuRe9VnV1js"));
         assert!(!valid_id("../private"));
-        assert!(decode(vec![0; MAX_BYTES + 1]).is_none());
-        assert!(decode(vec![0; 32]).is_none());
+        assert!(decode(vec![0; MAX_BYTES + 1], LARGE).is_none());
+        assert!(decode(vec![0; 32], LARGE).is_none());
+    }
+
+    #[test]
+    fn texture_cache_respects_byte_budget() {
+        let ctx = egui::Context::default();
+        let mut cache = ArtworkCache::default();
+        for i in 0..24 {
+            cache.insert(
+                &ctx,
+                Key {
+                    id: format!("{i:011}"),
+                    edge: LARGE,
+                },
+                Some(ColorImage::filled([256, 256], Color32::BLACK)),
+            );
+            assert!(cache.bytes <= CACHE_BYTES);
+        }
+        assert_eq!(cache.cached.len(), 16);
+        assert_eq!(cache.cached.front().unwrap().key.id, "00000000008");
     }
 
     #[test]
@@ -204,7 +308,7 @@ mod tests {
         image::codecs::jpeg::JpegEncoder::new(&mut bytes)
             .encode(&pixels, 480, 360, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let image = decode(bytes).unwrap();
+        let image = decode(bytes, LARGE).unwrap();
         assert_eq!(image.resolution(), [256, 192]);
     }
 }
