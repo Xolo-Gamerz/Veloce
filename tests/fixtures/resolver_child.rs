@@ -16,6 +16,11 @@ fn main() {
                 eprintln!("ERROR: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture");
                 std::process::exit(1);
             }
+            "concurrent fixture" => {
+                let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
+                assert!(gate.with_extension("pid").exists() && !gate.exists());
+                println!(r#"{{"id":"AAAAAAAAAAA","title":"Concurrent fixture","channel":"Fixture artist"}}"#);
+            }
             "malformed" => println!("not-json"),
             "empty" => {}
             "fixture music" => {

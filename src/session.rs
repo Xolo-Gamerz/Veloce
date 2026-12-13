@@ -1,4 +1,4 @@
-//! Single-output interactive streaming queue. No overlapping resolver jobs.
+//! Single-output interactive streaming queue. At most one audio resolver job.
 use crate::media::{self, Cancel, Entry};
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
@@ -480,14 +480,69 @@ pub struct PlaybackSnapshot {
     pub phase: PlaybackPhase,
 }
 
+const MAX_GUI_QUEUE: usize = 32;
+
+struct LiveQueue {
+    entries: Vec<Entry>,
+    current: usize,
+    repeat: bool,
+    accepting: bool,
+}
+
+impl LiveQueue {
+    fn advance(&mut self) -> bool {
+        if self.current + 1 < self.entries.len() {
+            self.current += 1;
+            true
+        } else if self.repeat && !self.entries.is_empty() {
+            self.current = 0;
+            true
+        } else {
+            self.accepting = false;
+            false
+        }
+    }
+
+    fn append(&mut self, entry: Entry) -> bool {
+        if !self.accepting || self.entries.len() >= MAX_GUI_QUEUE {
+            return false;
+        }
+        self.entries.push(entry);
+        true
+    }
+
+    fn remove_upcoming(&mut self, index: usize) -> bool {
+        if !self.accepting || index <= self.current || index >= self.entries.len() {
+            return false;
+        }
+        self.entries.remove(index);
+        true
+    }
+}
+
 pub struct GuiPlayback {
     control: Arc<Control>,
     outcome: Arc<Mutex<Option<PlaybackPhase>>>,
+    queue: Arc<Mutex<LiveQueue>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl GuiPlayback {
-    pub fn start(entries: Vec<Entry>, volume: f32, headless: bool) -> Self {
+    pub fn start(
+        mut entries: Vec<Entry>,
+        start_index: usize,
+        repeat: bool,
+        volume: f32,
+        headless: bool,
+    ) -> Self {
+        entries.truncate(MAX_GUI_QUEUE);
+        let current = start_index.min(entries.len().saturating_sub(1));
+        let queue = Arc::new(Mutex::new(LiveQueue {
+            entries,
+            current,
+            repeat,
+            accepting: true,
+        }));
         let control = Arc::new(Control {
             gui: true,
             volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
@@ -496,8 +551,10 @@ impl GuiPlayback {
         let outcome = Arc::new(Mutex::new(None));
         let c = control.clone();
         let o = outcome.clone();
+        let q = queue.clone();
         let worker = std::thread::spawn(move || {
-            let result = run_gui_queue(&c, &entries, headless);
+            let result = run_gui_queue(&c, &q, headless);
+            q.lock().unwrap().accepting = false;
             let phase = match result {
                 Ok(()) => PlaybackPhase::Finished,
                 Err(error) => {
@@ -518,8 +575,21 @@ impl GuiPlayback {
         Self {
             control,
             outcome,
+            queue,
             worker: Some(worker),
         }
+    }
+
+    pub fn append(&self, entry: Entry) -> bool {
+        self.queue.lock().unwrap().append(entry)
+    }
+
+    pub fn remove_upcoming(&self, index: usize) -> bool {
+        self.queue.lock().unwrap().remove_upcoming(index)
+    }
+
+    pub fn set_repeat(&self, repeat: bool) {
+        self.queue.lock().unwrap().repeat = repeat;
     }
 
     pub fn command(&self, command: PlaybackCommand) {
@@ -576,26 +646,36 @@ impl Drop for GuiPlayback {
     }
 }
 
-fn run_gui_queue(control: &Control, entries: &[Entry], headless: bool) -> crate::Result<()> {
+fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) -> crate::Result<()> {
     let output = if headless {
         None
     } else {
         Some(OutputStreamBuilder::open_default_stream()?)
     };
     let device = output.as_ref().map(|stream| stream.mixer());
-    for (index, entry) in entries.iter().enumerate() {
+    loop {
+        let (index, entry) = {
+            let q = queue.lock().unwrap();
+            let Some(entry) = q.entries.get(q.current) else {
+                break;
+            };
+            (q.current, entry.clone())
+        };
         if !control.begin(index + 1) {
             break;
         }
-        let result = run_track(control, entry, device);
+        let result = run_track(control, &entry, device);
         match control.end() {
             Action::Quit => break,
-            Action::Skip => continue,
+            Action::Skip => {}
             Action::Run => {
                 let Some(_) = result? else {
                     return Err("track ended without PCM".into());
                 };
             }
+        }
+        if !queue.lock().unwrap().advance() {
+            break;
         }
     }
     Ok(())
@@ -604,6 +684,28 @@ fn run_gui_queue(control: &Control, entries: &[Entry], headless: bool) -> crate:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mutable_queue_wraps_and_removes_only_upcoming() {
+        let mut queue = LiveQueue {
+            entries: vec![Entry::File("a.wav".into()), Entry::File("b.wav".into())],
+            current: 0,
+            repeat: true,
+            accepting: true,
+        };
+        assert!(!queue.remove_upcoming(0));
+        assert!(queue.append(Entry::File("c.wav".into())));
+        assert!(queue.remove_upcoming(1));
+        assert!(queue.advance());
+        assert_eq!(queue.current, 1);
+        assert!(matches!(&queue.entries[1], Entry::File(path) if path == "c.wav"));
+        assert!(queue.advance());
+        assert_eq!(queue.current, 0);
+        queue.repeat = false;
+        assert!(queue.advance());
+        assert!(!queue.advance());
+        assert!(!queue.append(Entry::File("late.wav".into())));
+    }
 
     #[test]
     fn skip_is_track_scoped_but_quit_is_session_scoped() {

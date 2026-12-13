@@ -29,6 +29,9 @@ pub use pipe_buffer::PipeAudioReader;
 pub use recovery::RecoveringAudio;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
+// One metadata-only search can coexist with the audio resolver. Never
+// acquire both locks: search must not wait for a streaming FIFO to drain.
+static SEARCH_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
 const SEARCH_TEMPLATE: &str = include_str!("search_template.txt");
 const INJECTED_EXIT: u32 = 0x5645;
@@ -94,7 +97,7 @@ impl MusicProvider for YtDlpCliResolver {
         command.arg(&self.quickjs);
         command.args(["--playlist-end", "20", "--print", SEARCH_TEMPLATE, "--"]);
         command.arg(format!("ytsearch20:{query}"));
-        let output = execute(command, TIMEOUT)?;
+        let output = execute_with_gate(command, TIMEOUT, &SEARCH_FLIGHT)?;
         let tracks = parse_catalog_lines(&output.stdout).inspect_err(|_| {
             eprintln!(
                 "catalog_failure=invalid_metadata bytes={}",
@@ -857,8 +860,12 @@ fn drain(mut input: impl Read) -> io::Result<(Vec<u8>, bool)> {
     }
 }
 
-fn execute(mut command: Command, timeout: Duration) -> Result<Output> {
-    let _flight = SINGLE_FLIGHT
+fn execute(command: Command, timeout: Duration) -> Result<Output> {
+    execute_with_gate(command, timeout, &SINGLE_FLIGHT)
+}
+
+fn execute_with_gate(mut command: Command, timeout: Duration, gate: &Mutex<()>) -> Result<Output> {
+    let _flight = gate
         .lock()
         .map_err(|_| ProviderError::ResolverProcessControl)?;
     let job = Job::new()?;

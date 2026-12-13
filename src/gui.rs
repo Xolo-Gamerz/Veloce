@@ -47,7 +47,7 @@ impl From<Entry> for Queued {
 struct Desktop {
     queue: Vec<Queued>,
     selected: usize,
-    offset: usize,
+    repeat: bool,
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
     source: String,
@@ -66,7 +66,7 @@ impl Desktop {
         Self {
             queue: entries.into_iter().map(Queued::from).collect(),
             selected: 0,
-            offset: 0,
+            repeat: true,
             playback: None,
             snapshot: None,
             source: String::new(),
@@ -86,15 +86,22 @@ impl Desktop {
     }
 
     fn add(&mut self, item: Queued) {
-        if self.busy() || self.queue.len() >= 32 {
+        if self.queue.len() >= 32 {
+            self.notice = "Queue full (32 tracks). Remove an upcoming track.".to_owned();
             return;
         }
+        let active = self.playback.as_ref().is_none_or(|p| p.append(item.entry.clone()));
         self.queue.push(item);
-        self.notice.clear();
+        self.notice = if active {
+            "Added to queue".to_owned()
+        } else {
+            "Added for the next playback session".to_owned()
+        };
     }
 
     fn add_source(&mut self) {
-        if self.busy() {
+        if self.queue.len() >= 32 {
+            self.notice = "Queue full (32 tracks)".to_owned();
             return;
         }
         let value = self.source.trim();
@@ -114,16 +121,14 @@ impl Desktop {
     }
 
     fn play(&mut self) {
-        if self.busy() || self.search.is_some() || self.queue.is_empty() {
+        if self.busy() || self.queue.is_empty() {
             return;
         }
         self.selected = self.selected.min(self.queue.len() - 1);
-        self.offset = self.selected;
-        let entries = self.queue[self.offset..]
-            .iter()
-            .map(|q| q.entry.clone())
-            .collect();
-        self.playback = Some(GuiPlayback::start(entries, self.volume, false));
+        let entries = self.queue.iter().map(|q| q.entry.clone()).collect();
+        self.playback = Some(GuiPlayback::start(
+            entries, self.selected, self.repeat, self.volume, false,
+        ));
         self.snapshot = None;
         self.notice.clear();
     }
@@ -139,7 +144,7 @@ impl Desktop {
             let snapshot = playback.snapshot();
             if snapshot.track > 0 {
                 self.selected =
-                    (self.offset + snapshot.track - 1).min(self.queue.len().saturating_sub(1));
+                    (snapshot.track - 1).min(self.queue.len().saturating_sub(1));
             }
             let terminal = matches!(
                 snapshot.phase,
@@ -175,7 +180,7 @@ impl Desktop {
     }
 
     fn start_search(&mut self) {
-        if self.search.is_some() || self.busy() || self.query.trim().is_empty() {
+        if self.search.is_some() || self.query.trim().is_empty() {
             return;
         }
         let query: String = self.query.trim().chars().take(256).collect();
@@ -288,7 +293,7 @@ impl Desktop {
                 );
                 ui.horizontal(|ui| {
                     let search = ui.add_enabled(
-                        !self.busy() && self.search.is_none(),
+                        self.search.is_none(),
                         egui::TextEdit::singleline(&mut self.query)
                             .hint_text("Search title or artist")
                             .char_limit(256)
@@ -298,7 +303,7 @@ impl Desktop {
                         search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui
                         .add_enabled(
-                            !self.busy() && self.search.is_none(),
+                            self.search.is_none(),
                             egui::Button::new("Search"),
                         )
                         .clicked()
@@ -318,7 +323,7 @@ impl Desktop {
                 ui.label(RichText::new("Open audio").size(18.0).strong());
                 ui.horizontal(|ui| {
                     let response = ui.add_enabled(
-                        !self.busy(),
+                        self.queue.len() < 32,
                         egui::TextEdit::singleline(&mut self.source)
                             .hint_text("File path, HTTPS URL, or yt:video-id")
                             .char_limit(8192)
@@ -328,7 +333,7 @@ impl Desktop {
                         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui
                         .add_enabled(
-                            !self.busy() && self.queue.len() < 32,
+                            self.queue.len() < 32,
                             egui::Button::new("Add"),
                         )
                         .clicked()
@@ -341,11 +346,7 @@ impl Desktop {
                     ui.label(RichText::new(&self.notice).color(ACCENT));
                 }
                 if self.busy() {
-                    ui.label(
-                        RichText::new("Stop playback to edit the queue.")
-                            .small()
-                            .color(MUTED),
-                    );
+                    ui.label(RichText::new("Add tracks without interrupting playback.").small().color(MUTED));
                 }
             });
         ui.add_space(20.0);
@@ -364,7 +365,7 @@ impl Desktop {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(
-                            !self.busy() && self.queue.len() < 32,
+                            self.queue.len() < 32,
                             egui::Button::new("+ Queue"),
                         )
                         .clicked()
@@ -393,6 +394,11 @@ impl Desktop {
                 .small()
                 .color(MUTED),
         );
+        if ui.checkbox(&mut self.repeat, "Repeat all").changed()
+            && let Some(playback) = &self.playback
+        {
+            playback.set_repeat(self.repeat);
+        }
         ui.add_space(15.0);
         let busy = self.busy();
         if self.queue.is_empty() {
@@ -420,7 +426,7 @@ impl Desktop {
                                 ui.label(RichText::new(&item.title).strong());
                                 ui.label(RichText::new(&item.subtitle).small().color(MUTED));
                             });
-                            if ui.add_enabled(!busy, egui::Button::new("×")).clicked() {
+                            if ui.add_enabled(!busy || index > self.selected, egui::Button::new("×")).clicked() {
                                 remove = Some(index);
                             }
                         });
@@ -432,8 +438,15 @@ impl Desktop {
             self.selected = index;
         }
         if let Some(index) = remove {
-            self.queue.remove(index);
-            self.selected = self.selected.min(self.queue.len().saturating_sub(1));
+            if self.playback.as_ref().is_none_or(|p| p.remove_upcoming(index)) {
+                self.queue.remove(index);
+                if index < self.selected {
+                    self.selected -= 1;
+                }
+                self.selected = self.selected.min(self.queue.len().saturating_sub(1));
+            } else {
+                self.notice = "Cannot remove the current or previously played track during playback.".to_owned();
+            }
         }
     }
 
@@ -475,7 +488,7 @@ impl Desktop {
                 };
                 if ui
                     .add_enabled(
-                        busy || (self.search.is_none() && !self.queue.is_empty()),
+                        busy || !self.queue.is_empty(),
                         egui::Button::new(label).fill(ACCENT),
                     )
                     .clicked()
@@ -565,7 +578,7 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
     if entries.is_empty() || entries.len() > 32 {
         return Err("expected 1-32 media sources".into());
     }
-    let playback = GuiPlayback::start(entries, 0.8, true);
+    let playback = GuiPlayback::start(entries, 0, false, 0.8, true);
     let start = Instant::now();
     let mut saw_pcm = false;
     loop {
@@ -584,6 +597,48 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
             _ => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+// Real engine + fake external subprocess contract: the first download remains
+// gated while metadata search must finish. Then append, skip and wrap.
+pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
+    if entries.len() != 2 {
+        return Err("queue smoke expects two sources".into());
+    }
+    let second = entries.pop().unwrap();
+    let playback = GuiPlayback::start(entries, 0, true, 0.8, true);
+    let wait = |track: usize, pcm: bool| -> crate::Result<()> {
+        let start = Instant::now();
+        loop {
+            let s = playback.snapshot();
+            if s.track == track && (!pcm || s.decoded_ms > 0) {
+                return Ok(());
+            }
+            if matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
+                || start.elapsed() > Duration::from_secs(8)
+            {
+                return Err(format!("queue smoke failed waiting for track {track}: {:?}", s.phase).into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(1, true)?;
+    let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
+    let tracks = resolver.search("concurrent fixture")?;
+    if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" {
+        return Err("unexpected concurrent search result".into());
+    }
+    if !playback.append(second) {
+        return Err("live append rejected".into());
+    }
+    playback.command(PlaybackCommand::Next);
+    wait(2, true)?;
+    playback.command(PlaybackCommand::Next);
+    wait(1, true)?;
+    playback.set_repeat(false);
+    playback.command(PlaybackCommand::Stop);
+    println!("gui_live_queue=pass");
+    Ok(())
 }
 
 #[cfg(test)]

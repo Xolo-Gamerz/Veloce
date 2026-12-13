@@ -47,6 +47,11 @@ fn run() -> Result<()> {
         return gui::run(Vec::new(), true);
     }
     #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("gui-live-queue-smoke")) {
+        let entries = args.take(3).map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        return gui::live_queue_smoke(entries);
+    }
+    #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-engine-smoke")) {
         let entries = args
             .take(33)
