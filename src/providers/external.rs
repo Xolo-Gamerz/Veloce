@@ -110,20 +110,29 @@ fn parse_catalog_lines(bytes: &[u8]) -> Result<Vec<Track>> {
     let text = std::str::from_utf8(bytes).map_err(|_| ProviderError::InvalidResponse)?;
     let mut tracks: Vec<Track> = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let value: Value = serde_json::from_str(line).map_err(|_| ProviderError::InvalidResponse)?;
+        let value: Value =
+            serde_json::from_str(line).map_err(|_| ProviderError::InvalidResponse)?;
         if !value.is_object() {
             return Err(ProviderError::InvalidResponse);
         }
         let id = value["id"].as_str().unwrap_or_default();
         if id.len() != 11
-            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             || tracks.iter().any(|track| track.id == id)
         {
             continue;
         }
         let clean = |key: &str| {
-            value[key].as_str().filter(|s| *s != "NA").unwrap_or_default()
-                .chars().filter(|c| !c.is_control()).take(160).collect::<String>()
+            value[key]
+                .as_str()
+                .filter(|s| *s != "NA")
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect::<String>()
         };
         let title = clean("title");
         if title.trim().is_empty() {
@@ -133,7 +142,11 @@ fn parse_catalog_lines(bytes: &[u8]) -> Result<Vec<Track>> {
         if artist.trim().is_empty() {
             artist = clean("uploader");
         }
-        tracks.push(Track { id: id.to_owned(), title, artist });
+        tracks.push(Track {
+            id: id.to_owned(),
+            title,
+            artist,
+        });
         if tracks.len() == 20 {
             break;
         }
@@ -938,7 +951,11 @@ mod tests {
         for i in 0..30 {
             rows.push(json!({"id":format!("{i:011}"),"title":"x".repeat(300),"channel":"Channel"}));
         }
-        let raw = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let raw = rows
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         let tracks = parse_catalog_lines(raw.as_bytes()).unwrap();
         assert_eq!(tracks.len(), 20);
         assert_eq!(tracks[0].title, "Title");

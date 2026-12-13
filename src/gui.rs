@@ -187,10 +187,16 @@ impl Desktop {
             let result = veloce::providers::external::YtDlpCliResolver::from_env()
                 .search(&query)
                 .map_err(|error| match error {
-                    ProviderError::ResolverMissing => "Search unavailable: yt-dlp.exe not found".to_owned(),
-                    ProviderError::HttpForbidden | ProviderError::HttpUnauthorized
-                    | ProviderError::BotVerificationRequired | ProviderError::LoginRequired
-                    | ProviderError::RateLimited => format!("Search rejected by provider ({error:?})"),
+                    ProviderError::ResolverMissing => {
+                        "Search unavailable: yt-dlp.exe not found".to_owned()
+                    }
+                    ProviderError::HttpForbidden
+                    | ProviderError::HttpUnauthorized
+                    | ProviderError::BotVerificationRequired
+                    | ProviderError::LoginRequired
+                    | ProviderError::RateLimited => {
+                        format!("Search rejected by provider ({error:?})")
+                    }
                     _ => format!("Search unavailable: {error:?}"),
                 });
             let _ = tx.send(result);
@@ -275,7 +281,11 @@ impl Desktop {
             .inner_margin(16)
             .show(ui, |ui| {
                 ui.label(RichText::new("Find music").size(18.0).strong());
-            ui.label(RichText::new("YouTube search · metadata only").small().color(MUTED));
+                ui.label(
+                    RichText::new("YouTube search · metadata only")
+                        .small()
+                        .color(MUTED),
+                );
                 ui.horizontal(|ui| {
                     let search = ui.add_enabled(
                         !self.busy() && self.search.is_none(),
