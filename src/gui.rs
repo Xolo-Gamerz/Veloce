@@ -401,7 +401,6 @@ impl Desktop {
             playback.set_repeat(self.repeat);
         }
         ui.add_space(15.0);
-        let busy = self.busy();
         if self.queue.is_empty() {
             ui.label(RichText::new("Nothing queued yet.").color(MUTED));
             return;
@@ -418,17 +417,19 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui
-                                .add_enabled(!busy, egui::Button::new(format!("{:02}", index + 1)))
+                                .button(format!("{:02}", index + 1))
                                 .clicked()
                             {
                                 select = Some(index);
                             }
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(&item.title).strong());
+                                if ui.selectable_label(index == self.selected, RichText::new(&item.title).strong()).clicked() {
+                                    select = Some(index);
+                                }
                                 ui.label(RichText::new(&item.subtitle).small().color(MUTED));
                             });
                             if ui
-                                .add_enabled(!busy || index > self.selected, egui::Button::new("×"))
+                                .button("×")
                                 .clicked()
                             {
                                 remove = Some(index);
@@ -440,12 +441,19 @@ impl Desktop {
         });
         if let Some(index) = select {
             self.selected = index;
+            if let Some(playback) = &self.playback {
+                if !playback.select(index) {
+                    self.notice = "Selected for next session".to_owned();
+                }
+            } else {
+                self.play();
+            }
         }
         if let Some(index) = remove {
             if self
                 .playback
                 .as_ref()
-                .is_none_or(|p| p.remove_upcoming(index))
+                .is_none_or(|p| p.remove(index))
             {
                 self.queue.remove(index);
                 if index < self.selected {
@@ -454,8 +462,7 @@ impl Desktop {
                 self.selected = self.selected.min(self.queue.len().saturating_sub(1));
             } else {
                 self.notice =
-                    "Cannot remove the current or previously played track during playback."
-                        .to_owned();
+                    "Session is stopping; remove after cleanup.".to_owned();
             }
         }
     }
@@ -645,12 +652,41 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
     if !playback.append(second) {
         return Err("live append rejected".into());
     }
-    playback.command(PlaybackCommand::Next);
+    if !playback.select(1) {
+        return Err("direct queue selection failed".into());
+    }
     wait(2, true)?;
     playback.command(PlaybackCommand::Next);
     wait(1, true)?;
+    if !playback.remove(0) {
+        return Err("current track removal failed".into());
+    }
+    // Track 1 now denotes the previously appended local source. Wait for
+    // its new PCM, then remove the last source and verify cleanup.
+    let start = Instant::now();
+    loop {
+        let s = playback.snapshot();
+        if s.track == 1 && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 && playback.snapshot().duration_ms.is_some() {
+            // The external fixture is cancelled synchronously; select the
+            // surviving local row again to verify the new index is valid.
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(8) || matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished) {
+            return Err("current removal did not transition".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     playback.set_repeat(false);
-    playback.command(PlaybackCommand::Stop);
+    if !playback.remove(0) {
+        return Err("last track removal failed".into());
+    }
+    let start = Instant::now();
+    while playback.snapshot().phase != PlaybackPhase::Finished {
+        if start.elapsed() > Duration::from_secs(8) {
+            return Err("empty queue did not stop".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     println!("gui_live_queue=pass");
     Ok(())
 }

@@ -57,9 +57,12 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-msvc
+          # Previous immutable cache was populated before the GUI dependency
+          # set was fully built, and a full hit prevented refreshing it.
+          shared-key: release-msvc-gui-v2
+          cache-all-crates: true
           save-if: "true"
-          cache-on-failure: true
+          cache-on-failure: false
       - name: Release tests and executable
         run: cargo test --release --locked
       - name: External resolver subprocess contract (offline)
