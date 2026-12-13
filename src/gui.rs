@@ -389,7 +389,9 @@ impl Desktop {
                         Err(ProviderError::InvalidInput)
                     }
                 }
-                CatalogMode::Videos => veloce::providers::external::YtDlpCliResolver::from_env().search(&query),
+                CatalogMode::Videos => {
+                    veloce::providers::external::YtDlpCliResolver::from_env().search(&query)
+                }
             };
             let result = result.map_err(|error| match error {
                     ProviderError::BootstrapMissing => "Music catalog configuration unavailable. Videos is a separate general search mode.".to_owned(),
@@ -428,29 +430,41 @@ impl Desktop {
         // Each pane owns a disjoint clipping rectangle.
         let bounds = ui.available_rect_before_wrap();
         let panes = ShellRects::new(bounds);
-        self.artwork.begin_frame(self.queue.get(self.selected).and_then(|q| cover_id(&q.entry)));
+        self.artwork.begin_frame(
+            self.queue
+                .get(self.selected)
+                .and_then(|q| cover_id(&q.entry)),
+        );
         ui.painter().rect_filled(bounds, 0, BACK);
-        pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| self.navigation(ui));
+        pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| {
+            self.navigation(ui)
+        });
         if let Some(side) = panes.side {
             pane(ui, "now-playing", side, PANEL, 16.0, |ui| {
-                egui::ScrollArea::vertical().id_salt("side-scroll").show(ui, |ui| self.now_playing(ui));
+                egui::ScrollArea::vertical()
+                    .id_salt("side-scroll")
+                    .show(ui, |ui| self.now_playing(ui));
             });
         }
         pane(ui, "main", panes.main, BACK, 24.0, |ui| {
-            egui::ScrollArea::vertical().id_salt("main-scroll").show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                match self.page {
-                    Page::Discover => self.discover(ui),
-                    Page::Queue => {
-                        heading(ui, "Your queue", "Play or remove any track, at any time.");
-                        ui.add_space(18.0);
-                        self.queue_panel(ui);
+            egui::ScrollArea::vertical()
+                .id_salt("main-scroll")
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    match self.page {
+                        Page::Discover => self.discover(ui),
+                        Page::Queue => {
+                            heading(ui, "Your queue", "Play or remove any track, at any time.");
+                            ui.add_space(18.0);
+                            self.queue_panel(ui);
+                        }
+                        Page::Sources => self.sources(ui),
                     }
-                    Page::Sources => self.sources(ui),
-                }
-            });
+                });
         });
-        pane(ui, "transport", panes.footer, PANEL, 12.0, |ui| self.player(ui));
+        pane(ui, "transport", panes.footer, PANEL, 12.0, |ui| {
+            self.player(ui)
+        });
         self.poll_artwork(ui.ctx());
     }
 
@@ -552,10 +566,14 @@ impl Desktop {
                 self.start_search();
             }
         });
-        ui.label(RichText::new(match self.catalog_mode {
-            CatalogMode::Songs => "Music catalog · audio tracks",
-            CatalogMode::Videos => "General YouTube · videos and edits may appear",
-        }).size(11.0).color(MUTED));
+        ui.label(
+            RichText::new(match self.catalog_mode {
+                CatalogMode::Songs => "Music catalog · audio tracks",
+                CatalogMode::Videos => "General YouTube · videos and edits may appear",
+            })
+            .size(11.0)
+            .color(MUTED),
+        );
         ui.add_space(12.0);
         if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
             Frame::new()
@@ -835,18 +853,34 @@ impl Desktop {
 
     fn player(&mut self, ui: &mut Ui) {
         let busy = self.busy();
-        let paused = self.snapshot.as_ref().is_some_and(|s| s.phase == PlaybackPhase::Paused);
+        let paused = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.phase == PlaybackPhase::Paused);
         let rect = ui.max_rect();
         let bar = TransportRects::new(rect);
         let item = self.queue.get(self.selected);
         let mut metadata = child(ui, "track-info", bar.info);
         metadata.horizontal(|ui| {
-            self.artwork.cover(ui, item.and_then(|q| cover_id(&q.entry)), 48.0);
+            self.artwork
+                .cover(ui, item.and_then(|q| cover_id(&q.entry)), 48.0);
             let width = ui.available_width().max(0.0);
             ui.vertical(|ui| {
                 ui.set_width(width);
-                clipped(ui, item.map_or("No track selected", |q| q.title.as_str()), 14.0, TEXT, true);
-                clipped(ui, item.map_or("Discover music", |q| q.subtitle.as_str()), 11.0, MUTED, false);
+                clipped(
+                    ui,
+                    item.map_or("No track selected", |q| q.title.as_str()),
+                    14.0,
+                    TEXT,
+                    true,
+                );
+                clipped(
+                    ui,
+                    item.map_or("Discover music", |q| q.subtitle.as_str()),
+                    11.0,
+                    MUTED,
+                    false,
+                );
             });
         });
         let mut controls = child(ui, "transport-controls", bar.controls);
@@ -858,36 +892,86 @@ impl Desktop {
         let mut repeat = false;
         controls.horizontal(|ui| {
             previous = icon_button(ui, Glyph::Previous, "Previous track", busy, false, 34.0);
-            toggle = icon_button(ui, if busy && !paused { Glyph::Pause } else { Glyph::Play },
-                if busy && !paused { "Pause" } else { "Play / resume" }, busy || !self.queue.is_empty(), true, 44.0);
+            toggle = icon_button(
+                ui,
+                if busy && !paused {
+                    Glyph::Pause
+                } else {
+                    Glyph::Play
+                },
+                if busy && !paused {
+                    "Pause"
+                } else {
+                    "Play / resume"
+                },
+                busy || !self.queue.is_empty(),
+                true,
+                44.0,
+            );
             next = icon_button(ui, Glyph::Next, "Next track", busy, false, 34.0);
             stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 30.0);
-            repeat = icon_button(ui, Glyph::Repeat, if self.repeat { "Repeat all: on" } else { "Repeat all: off" }, true, self.repeat, 30.0);
+            repeat = icon_button(
+                ui,
+                Glyph::Repeat,
+                if self.repeat {
+                    "Repeat all: on"
+                } else {
+                    "Repeat all: off"
+                },
+                true,
+                self.repeat,
+                30.0,
+            );
         });
         let mut volume = child(ui, "volume", bar.volume);
         volume.horizontal(|ui| {
             ui.label(RichText::new("Volume").size(11.0).color(MUTED));
             ui.spacing_mut().slider_width = 76.0;
-            if ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed()
-                && let Some(playback) = &self.playback {
+            if ui
+                .add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false))
+                .on_hover_text("Volume")
+                .changed()
+                && let Some(playback) = &self.playback
+            {
                 playback.set_volume(self.volume);
             }
-            ui.label(RichText::new(format!("{}%", (self.volume * 100.0).round() as u32)).size(11.0).color(MUTED));
+            ui.label(
+                RichText::new(format!("{}%", (self.volume * 100.0).round() as u32))
+                    .size(11.0)
+                    .color(MUTED),
+            );
         });
-        if previous { self.command(PlaybackCommand::Previous); }
-        if next { self.command(PlaybackCommand::Next); }
-        if stop { self.command(PlaybackCommand::Stop); }
+        if previous {
+            self.command(PlaybackCommand::Previous);
+        }
+        if next {
+            self.command(PlaybackCommand::Next);
+        }
+        if stop {
+            self.command(PlaybackCommand::Stop);
+        }
         if repeat {
             self.repeat = !self.repeat;
-            if let Some(playback) = &self.playback { playback.set_repeat(self.repeat); }
+            if let Some(playback) = &self.playback {
+                playback.set_repeat(self.repeat);
+            }
         }
         if toggle {
-            if !busy { self.play(); } else if paused { self.command(PlaybackCommand::Resume); } else { self.command(PlaybackCommand::Pause); }
+            if !busy {
+                self.play();
+            } else if paused {
+                self.command(PlaybackCommand::Resume);
+            } else {
+                self.command(PlaybackCommand::Pause);
+            }
         }
         let mut status = child(ui, "transport-status", bar.status);
         clipped(&mut status, &self.status(), 10.0, MUTED, false);
         let mut progress = child(ui, "transport-progress", bar.progress);
-        let (ms, duration) = self.snapshot.as_ref().map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
+        let (ms, duration) = self
+            .snapshot
+            .as_ref()
+            .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
@@ -895,10 +979,21 @@ impl Desktop {
             ui.painter().rect_filled(rect, 3, CARD);
             if let Some(total) = duration.filter(|n| *n > 0) {
                 let fraction = (ms as f32 / total as f32).clamp(0.0, 1.0);
-                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height())), 3, ACCENT);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        rect.min,
+                        vec2(rect.width() * fraction, rect.height()),
+                    ),
+                    3,
+                    ACCENT,
+                );
             }
             response.on_hover_text("Decoded audio position — seeking is not available yet");
-            ui.label(RichText::new(duration.map_or("--:--".to_owned(), clock)).size(11.0).color(MUTED));
+            ui.label(
+                RichText::new(duration.map_or("--:--".to_owned(), clock))
+                    .size(11.0)
+                    .color(MUTED),
+            );
         });
     }
 }
@@ -914,12 +1009,17 @@ impl ShellRects {
     fn new(bounds: egui::Rect) -> Self {
         let footer_top = (bounds.bottom() - 120.0).max(bounds.top());
         let nav_right = (bounds.left() + 176.0).min(bounds.right());
-        let side_left = if bounds.width() >= 1120.0 { bounds.right() - 290.0 } else { bounds.right() };
+        let side_left = if bounds.width() >= 1120.0 {
+            bounds.right() - 290.0
+        } else {
+            bounds.right()
+        };
         let rect = |l, t, r, b| egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
         Self {
             nav: rect(bounds.left(), bounds.top(), nav_right, footer_top),
             main: rect(nav_right, bounds.top(), side_left, footer_top),
-            side: (side_left < bounds.right()).then(|| rect(side_left, bounds.top(), bounds.right(), footer_top)),
+            side: (side_left < bounds.right())
+                .then(|| rect(side_left, bounds.top(), bounds.right(), footer_top)),
             footer: rect(bounds.left(), footer_top, bounds.right(), bounds.bottom()),
         }
     }
@@ -937,7 +1037,9 @@ impl TransportRects {
     fn new(rect: egui::Rect) -> Self {
         let x = rect.center().x;
         let y = rect.top();
-        let row = |left, top, right, bottom| egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+        let row = |left, top, right, bottom| {
+            egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
+        };
         Self {
             info: row(rect.left(), y, x - 120.0, y + 50.0),
             controls: row(x - 104.0, y, x + 104.0, y + 50.0),
@@ -949,13 +1051,25 @@ impl TransportRects {
 }
 
 fn child(ui: &mut Ui, id: &str, rect: egui::Rect) -> Ui {
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
     child.set_clip_rect(ui.clip_rect().intersect(rect));
     child.set_width(rect.width());
     child
 }
 
-fn pane(ui: &mut Ui, id: &str, rect: egui::Rect, fill: Color32, padding: f32, content: impl FnOnce(&mut Ui)) {
+fn pane(
+    ui: &mut Ui,
+    id: &str,
+    rect: egui::Rect,
+    fill: Color32,
+    padding: f32,
+    content: impl FnOnce(&mut Ui),
+) {
     ui.painter().rect_filled(rect, 0, fill);
     let mut inner = child(ui, id, rect.shrink(padding));
     content(&mut inner);
@@ -1144,7 +1258,12 @@ mod tests {
 
     #[test]
     fn fixed_transport_rectangles_remain_inside_viewport() {
-        for (width, height) in [(940.0, 600.0), (1240.0, 780.0), (1674.0, 896.0), (1920.0, 1080.0)] {
+        for (width, height) in [
+            (940.0, 600.0),
+            (1240.0, 780.0),
+            (1674.0, 896.0),
+            (1920.0, 1080.0),
+        ] {
             let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 25.0), vec2(width, height));
             let panes = ShellRects::new(viewport);
             assert_eq!(panes.main.bottom(), panes.footer.top());

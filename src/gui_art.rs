@@ -85,7 +85,8 @@ impl ArtworkCache {
     }
 
     fn request(&mut self, id: &str) {
-        if self.wanted.len() < MAX_CACHE && valid_id(id) && !self.wanted.iter().any(|key| key == id) {
+        if self.wanted.len() < MAX_CACHE && valid_id(id) && !self.wanted.iter().any(|key| key == id)
+        {
             self.wanted.push(id.to_owned());
         }
     }
@@ -113,7 +114,8 @@ impl ArtworkCache {
                 Err(mpsc::TryRecvError::Empty) => return,
             }
         }
-        if let Some(id) = self.wanted
+        if let Some(id) = self
+            .wanted
             .iter()
             .find(|id| valid_id(id) && !self.cached.iter().any(|(key, _)| key == *id))
         {

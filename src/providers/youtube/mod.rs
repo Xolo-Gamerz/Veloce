@@ -29,7 +29,10 @@ impl LeanProvider {
         if query.trim().is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
             return Err(ProviderError::InvalidInput);
         }
-        let value = self.session.request("search", json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}))?;
+        let value = self.session.request(
+            "search",
+            json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}),
+        )?;
         parse_songs(&value)
     }
 }
