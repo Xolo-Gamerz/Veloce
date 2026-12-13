@@ -245,8 +245,10 @@ mod tests {
 
     #[test]
     fn shuffle_preserves_membership_and_does_not_duplicate() {
-        let mut p = Playlist::default();
-        p.shuffle = true;
+        let mut p = Playlist {
+            shuffle: true,
+            ..Playlist::default()
+        };
         for i in 0..LIMIT {
             assert!(p.add(item(&format!("{i:011}"))));
         }
