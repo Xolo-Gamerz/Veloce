@@ -1,0 +1,17 @@
+name: GUI dependency lock bootstrap
+on:
+  pull_request:
+    paths: ['Cargo.toml', '.github/workflows/gui-lock.yml']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo update --workspace
+      - name: Export resolved lock
+        run: python -c 'from pathlib import Path; print("\n".join("VELOCE_LOCK:"+line for line in Path("Cargo.lock").read_text().splitlines()))'

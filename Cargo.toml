@@ -11,6 +11,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","W
 
 [target.'cfg(windows)'.dependencies]
 sha2 = "=0.10.9"
+eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["playback"] }
 
 [features]
