@@ -10,6 +10,7 @@ rodio = { version = "=0.21.1", default-features = false, features = ["wav","symp
 windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_JobObjects","Win32_Security"] }
 
 [target.'cfg(windows)'.dependencies]
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4"] }
 sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }

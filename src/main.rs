@@ -45,6 +45,11 @@ fn run() -> Result<()> {
         return gui::run(entries, false);
     }
     #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("indexed-seek-smoke")) {
+        let path = args.next().ok_or("missing fragmented audio fixture")?;
+        return session::indexed_seek_smoke(&path);
+    }
+    #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-smoke")) {
         return gui::run(Vec::new(), true);
     }

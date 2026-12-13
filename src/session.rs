@@ -4,13 +4,17 @@ use crate::playlist::Playlist;
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use serde_json::{Value, json};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[path = "seek_cache.rs"]
 mod seek_cache;
 use seek_cache::SharedInput;
+
+#[path = "indexed_audio.rs"]
+mod indexed_audio;
+use indexed_audio::IndexedAudio;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Action {
@@ -239,6 +243,62 @@ struct Decoded {
     declared_duration: Option<f64>,
 }
 
+enum PlaybackDecoder {
+    Native(Box<Decoder<SharedInput>>),
+    Indexed(Box<IndexedAudio>),
+}
+
+impl PlaybackDecoder {
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Native(s) => s.sample_rate(),
+            Self::Indexed(s) => s.rate(),
+        }
+    }
+
+    fn channels(&self) -> u16 {
+        match self {
+            Self::Native(s) => s.channels(),
+            Self::Indexed(s) => s.channels(),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Self::Native(s) => s.total_duration(),
+            Self::Indexed(s) => s.duration(),
+        }
+    }
+
+    fn seek(&mut self, ms: u64) -> crate::Result<u64> {
+        match self {
+            Self::Native(s) => {
+                s.try_seek(Duration::from_millis(ms))?;
+                Ok(ms)
+            }
+            Self::Indexed(s) => s.seek(ms),
+        }
+    }
+
+    fn take_failure(&mut self) -> Option<String> {
+        match self {
+            Self::Native(_) => None,
+            Self::Indexed(s) => s.take_failure(),
+        }
+    }
+}
+
+impl Iterator for PlaybackDecoder {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Self::Native(s) => s.next(),
+            Self::Indexed(s) => s.next(),
+        }
+    }
+}
+
 fn play_track(
     control: &Control,
     reader: Box<dyn MediaInput>,
@@ -246,7 +306,7 @@ fn play_track(
     hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<Decoded>> {
-    let mut input = SharedInput::new(reader, control.gui && byte_len.is_none())?;
+    let input = SharedInput::new(reader, false)?;
     let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
         let mut builder = Decoder::builder().with_data(input);
         if let Some(byte_len) = byte_len {
@@ -257,7 +317,11 @@ fn play_track(
         }
         Ok(builder.build()?)
     };
-    let mut source = build(input.clone())?;
+    let mut source = if control.gui && byte_len.is_none() {
+        PlaybackDecoder::Indexed(Box::new(IndexedAudio::new(Box::new(input.clone()))?))
+    } else {
+        PlaybackDecoder::Native(Box::new(build(input.clone())?))
+    };
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -284,37 +348,10 @@ fn play_track(
         }
         let requested = control.state.lock().unwrap().pending_seek.take();
         if let Some(ms) = requested {
-            let target = ms.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
-            // Fragmented stdout has no random-access index. Rewind compressed
-            // data and decode/discard; forward seeks reuse the current cursor.
-            if byte_len.is_some() && source.try_seek(Duration::from_millis(ms)).is_ok() {
-                count = target;
-            } else {
-                if target < count || byte_len.is_some() {
-                    if input.seek(SeekFrom::Start(0)).is_err() {
-                        // The bounded replay budget was exceeded. Keep playing.
-                        continue;
-                    }
-                    source = build(input.clone())?;
-                    count = 0;
-                }
-                sink.stop();
-                while count < target {
-                    if control.action() != Action::Run {
-                        return Ok(None);
-                    }
-                    if control.state.lock().unwrap().pending_seek.is_some() {
-                        break;
-                    }
-                    let n = (target - count).min(block as u64) as usize;
-                    let discarded = source.by_ref().take(n).count();
-                    count += discarded as u64;
-                    if discarded < n {
-                        break;
-                    }
-                }
-            }
+            // Flush old audio before seeking, not after a slow network read.
             sink.stop();
+            let landed = source.seek(ms)?;
+            count = landed.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
             sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
             if device.is_some() {
                 control.attach_sink(sink.clone());
@@ -339,6 +376,9 @@ fn play_track(
         let samples: Vec<_> = source.by_ref().take(block).collect();
         if !control.wait_running() {
             return Ok(None);
+        }
+        if let Some(error) = source.take_failure() {
+            return Err(error.into());
         }
         if samples.is_empty() {
             eof = true;
@@ -725,6 +765,30 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
             break;
         }
     }
+    Ok(())
+}
+
+/// Deterministic fragmented MP4 seek probe. No sound device or network.
+pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
+    let mut audio = IndexedAudio::new(Box::new(std::fs::File::open(path)?))?;
+    let per_second = audio.rate() as usize * usize::from(audio.channels());
+    let decoded = audio.by_ref().take(per_second * 2).count();
+    if decoded != per_second * 2 {
+        return Err("seek fixture too short".into());
+    }
+    for target in [400, 1500, 800, 2500] {
+        let landed = audio.seek(target)?;
+        if landed.abs_diff(target) > 30 {
+            return Err("indexed seek landed outside tolerance".into());
+        }
+        let block: Vec<_> = audio.by_ref().take(per_second / 10).collect();
+        if block.len() != per_second / 10
+            || !block.iter().any(|sample| sample.abs() > 0.00001)
+        {
+            return Err("no PCM after indexed seek".into());
+        }
+    }
+    println!("indexed_seek=PASS");
     Ok(())
 }
 

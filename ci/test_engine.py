@@ -82,6 +82,10 @@ def main():
         baseline = subprocess.run([binary, "profile", str(media)], capture_output=True, text=True, check=True)
         rate, channels, samples = map(int, re.search(r"rate=(\d+) channels=(\d+) samples=(\d+)", baseline.stdout).groups())
         duration = samples / (rate * channels)
+        seek = subprocess.run([binary, "indexed-seek-smoke", str(media)],
+                              capture_output=True, text=True, timeout=15)
+        assert seek.returncode == 0 and "indexed_seek=PASS" in seek.stdout, seek
+        print(seek.stdout.strip(), flush=True)
         gate = root / "fixture.gate"
         gate.touch()
         env = dict(os.environ, VELOCE_YT_DLP=helper, VELOCE_TEST_PIPE_AAC=str(media),

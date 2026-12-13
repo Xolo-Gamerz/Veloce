@@ -4274,6 +4274,7 @@ dependencies = [
  "rustypipe",
  "serde_json",
  "sha2",
+ "symphonia",
  "tokio",
  "windows-sys 0.61.2",
 ]

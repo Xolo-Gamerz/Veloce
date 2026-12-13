@@ -5,22 +5,23 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-struct DiskReplay {
+pub(super) struct DiskReplay {
     input: Box<dyn MediaInput>,
     file: File,
     pos: u64,
     frontier: u64,
     cached: u64,
+    indexed: Arc<AtomicBool>,
 }
 
 impl DiskReplay {
-    fn new(input: Box<dyn MediaInput>) -> io::Result<Self> {
+    pub(super) fn new(input: Box<dyn MediaInput>) -> io::Result<Self> {
         // CREATE_NEW avoids collisions; Windows deletes the file on handle close.
         let file = loop {
             let path = std::env::temp_dir().join(format!(
@@ -46,13 +47,33 @@ impl DiskReplay {
             pos: 0,
             frontier: 0,
             cached: 0,
+            indexed: Arc::new(AtomicBool::new(false)),
         })
+    }
+}
+
+impl DiskReplay {
+    pub(super) fn index_switch(&self) -> Arc<AtomicBool> {
+        self.indexed.clone()
+    }
+}
+
+impl symphonia::core::io::MediaSource for DiskReplay {
+    fn is_seekable(&self) -> bool {
+        self.indexed.load(Ordering::Acquire) && self.frontier <= self.cached
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
     }
 }
 
 impl Read for DiskReplay {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.pos < self.frontier {
+            if self.pos >= self.cached {
+                return Err(io::Error::other("uncached audio offset"));
+            }
             let len = out.len().min((self.cached - self.pos) as usize);
             self.file.seek(SeekFrom::Start(self.pos))?;
             let n = self.file.read(&mut out[..len])?;
@@ -81,6 +102,17 @@ impl Seek for DiskReplay {
             SeekFrom::End(_) => None,
         }
         .ok_or_else(|| io::Error::other("unknown replay offset"))?;
+        // The demuxer may skip compressed data to the next MP4 fragment.
+        // Advance the live pipe in bounded chunks, preserving the bytes.
+        if target > self.frontier && self.indexed.load(Ordering::Acquire) {
+            self.pos = self.frontier;
+            let mut scratch = [0; 32 * 1024];
+            while self.pos < target {
+                let n = (target - self.pos).min(scratch.len() as u64) as usize;
+                self.read_exact(&mut scratch[..n])?;
+            }
+            return Ok(target);
+        }
         if target != self.pos && (self.frontier > self.cached || target > self.cached) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

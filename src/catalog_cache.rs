@@ -31,6 +31,7 @@ pub struct TicketCache {
 }
 
 impl TicketCache {
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -82,15 +83,15 @@ impl TicketCache {
             None => now.saturating_add(UNKNOWN_TTL_SECS),
         };
         self.entries.retain(|_, entry| entry.expires_at > now);
-        if !self.entries.contains_key(key) && self.entries.len() >= MAX_TICKETS {
-            if let Some(oldest) = self
+        if !self.entries.contains_key(key)
+            && self.entries.len() >= MAX_TICKETS
+            && let Some(oldest) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.last_access)
                 .map(|(key, _)| key.clone())
-            {
-                self.entries.remove(&oldest);
-            }
+        {
+            self.entries.remove(&oldest);
         }
         self.access_clock = self.access_clock.saturating_add(1);
         self.entries.insert(

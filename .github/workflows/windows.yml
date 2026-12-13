@@ -42,8 +42,9 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: lint-native-catalog
+          shared-key: lint-native-catalog-v2
           save-if: "true"
+          cache-on-failure: true
       - run: cargo fmt --check
       - run: cargo clippy --locked --features catalog --all-targets -- -D warnings
 
@@ -58,7 +59,7 @@ jobs:
         with:
           # Previous immutable cache was populated before the GUI dependency
           # set was fully built, and a full hit prevented refreshing it.
-          shared-key: release-msvc-gui-v2
+          shared-key: release-msvc-gui-v3
           cache-all-crates: true
           save-if: "true"
           cache-on-failure: false
