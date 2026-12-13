@@ -580,12 +580,7 @@ impl YtDlpCliResolver {
 
 // Only fixed vocabulary and numeric evidence are emitted. The before_dl
 // marker is a phase hint, not a trace of the upstream HTTP request.
-fn failure_diagnostic(
-    stderr: &[u8],
-    media_bytes: u64,
-    code: i32,
-    reason: ProviderError,
-) -> Value {
+fn failure_diagnostic(stderr: &[u8], media_bytes: u64, code: i32, reason: ProviderError) -> Value {
     let text = String::from_utf8_lossy(stderr);
     let metadata_seen = text.lines().any(|line| line.starts_with(PIPE_META));
     let metadata_valid = pipe_duration(stderr).is_ok();
@@ -614,9 +609,12 @@ fn failure_diagnostic(
         for status in [401, 403, 429, 500, 502, 503, 504] {
             let marker = format!("http error {status}");
             if lower.match_indices(&marker).any(|(offset, _)| {
-                lower.as_bytes().get(offset + marker.len())
+                lower
+                    .as_bytes()
+                    .get(offset + marker.len())
                     .is_none_or(|byte| matches!(byte, b':' | b' ' | b')' | b'.'))
-            }) && !statuses.contains(&status) {
+            }) && !statuses.contains(&status)
+            {
                 statuses.push(status);
             }
         }
