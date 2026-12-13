@@ -782,9 +782,7 @@ pub fn indexed_seek_smoke(path: &std::ffi::OsStr) -> crate::Result<()> {
             return Err("indexed seek landed outside tolerance".into());
         }
         let block: Vec<_> = audio.by_ref().take(per_second / 10).collect();
-        if block.len() != per_second / 10
-            || !block.iter().any(|sample| sample.abs() > 0.00001)
-        {
+        if block.len() != per_second / 10 || !block.iter().any(|sample| sample.abs() > 0.00001) {
             return Err("no PCM after indexed seek".into());
         }
     }

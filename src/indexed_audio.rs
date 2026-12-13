@@ -32,10 +32,7 @@ impl IndexedAudio {
     pub(super) fn new(input: Box<dyn MediaInput>) -> crate::Result<Self> {
         let replay = DiskReplay::new(input)?;
         let ready = replay.index_switch();
-        let stream = MediaSourceStream::new(
-            Box::new(replay),
-            MediaSourceStreamOptions::default(),
-        );
+        let stream = MediaSourceStream::new(Box::new(replay), MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         hint.with_extension("m4a");
         let format = symphonia::default::get_probe()
@@ -54,8 +51,7 @@ impl IndexedAudio {
             let t = time_base.calc_time(n);
             Duration::from_secs_f64(t.seconds as f64 + t.frac)
         });
-        let decoder =
-            symphonia::default::get_codecs().make(params, &DecoderOptions::default())?;
+        let decoder = symphonia::default::get_codecs().make(params, &DecoderOptions::default())?;
         // Symphonia 0.5.5 probes non-seekable MP4 progressively. Its packet
         // reader subsequently consults MediaSource::is_seekable on each seek.
         ready.store(true, Ordering::Release);
