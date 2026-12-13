@@ -241,7 +241,8 @@ fn play_track(
         .total_duration()
         .map(|d| d.as_secs_f64())
         .filter(|d| *d > 0.0);
-    control.state.lock().unwrap().duration_ms = declared_duration.map(|seconds| (seconds * 1000.0) as u64);
+    control.state.lock().unwrap().duration_ms =
+        declared_duration.map(|seconds| (seconds * 1000.0) as u64);
     let rate = source.sample_rate();
     let channels = source.channels();
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
@@ -452,7 +453,6 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
     Ok(())
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaybackCommand {
     Pause,
@@ -501,7 +501,9 @@ impl GuiPlayback {
             let phase = match result {
                 Ok(()) => PlaybackPhase::Finished,
                 Err(error) => {
-                    let reason = if let Some(provider) = error.downcast_ref::<veloce::providers::ProviderError>() {
+                    let reason = if let Some(provider) =
+                        error.downcast_ref::<veloce::providers::ProviderError>()
+                    {
                         format!("{provider:?}")
                     } else if let Some(io) = error.downcast_ref::<io::Error>() {
                         format!("Media I/O: {:?}", io.kind())
@@ -513,16 +515,23 @@ impl GuiPlayback {
             };
             *o.lock().unwrap() = Some(phase);
         });
-        Self { control, outcome, worker: Some(worker) }
+        Self {
+            control,
+            outcome,
+            worker: Some(worker),
+        }
     }
 
     pub fn command(&self, command: PlaybackCommand) {
-        self.control.command(match command {
-            PlaybackCommand::Pause => "pause",
-            PlaybackCommand::Resume => "resume",
-            PlaybackCommand::Next => "skip",
-            PlaybackCommand::Stop => "quit",
-        }, None);
+        self.control.command(
+            match command {
+                PlaybackCommand::Pause => "pause",
+                PlaybackCommand::Resume => "resume",
+                PlaybackCommand::Next => "skip",
+                PlaybackCommand::Stop => "quit",
+            },
+            None,
+        );
     }
 
     pub fn set_volume(&self, value: f32) {
@@ -549,7 +558,12 @@ impl GuiPlayback {
                 PlaybackPhase::Opening
             }
         });
-        PlaybackSnapshot { track: state.track, decoded_ms: state.decoded_ms, duration_ms: state.duration_ms, phase }
+        PlaybackSnapshot {
+            track: state.track,
+            decoded_ms: state.decoded_ms,
+            duration_ms: state.duration_ms,
+            phase,
+        }
     }
 }
 
@@ -563,7 +577,11 @@ impl Drop for GuiPlayback {
 }
 
 fn run_gui_queue(control: &Control, entries: &[Entry], headless: bool) -> crate::Result<()> {
-    let output = if headless { None } else { Some(OutputStreamBuilder::open_default_stream()?) };
+    let output = if headless {
+        None
+    } else {
+        Some(OutputStreamBuilder::open_default_stream()?)
+    };
     let device = output.as_ref().map(|stream| stream.mixer());
     for (index, entry) in entries.iter().enumerate() {
         if !control.begin(index + 1) {
@@ -574,7 +592,9 @@ fn run_gui_queue(control: &Control, entries: &[Entry], headless: bool) -> crate:
             Action::Quit => break,
             Action::Skip => continue,
             Action::Run => {
-                let Some(_) = result? else { return Err("track ended without PCM".into()); };
+                let Some(_) = result? else {
+                    return Err("track ended without PCM".into());
+                };
             }
         }
     }

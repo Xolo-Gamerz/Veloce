@@ -2,7 +2,10 @@
 use crate::queue::MediaInput;
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use veloce::providers::external::{PipeAudio, PipeAudioReader, RecoveringAudio, YtDlpCliResolver};
 use veloce::transport::{Cancellation, ResumableReader};
 
@@ -147,10 +150,16 @@ impl Completion {
             }
             Self::Recovered(pipe) => {
                 if !decoder_ok && !pipe.reader().producer_eof() {
-                    return Ok(Finished { expected_duration: None, metrics: serde_json::json!({}) });
+                    return Ok(Finished {
+                        expected_duration: None,
+                        metrics: serde_json::json!({}),
+                    });
                 }
                 let (duration, peak) = pipe.finish()?;
-                (Some(duration), serde_json::json!({"resolver_peak_commit": peak, "prefix_recovery": true}))
+                (
+                    Some(duration),
+                    serde_json::json!({"resolver_peak_commit": peak, "prefix_recovery": true}),
+                )
             }
             Self::External(pipe) => {
                 if !decoder_ok && !pipe.reader().producer_eof() {
@@ -211,7 +220,12 @@ pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Res
             let pipe = RecoveringAudio::open_for_engine(id)?;
             let reader = pipe.reader();
             attach(Cancel::Recovered(reader.clone(), pipe.recovery_flag()));
-            Ok(Prepared { reader: Box::new(reader), byte_len: None, hint: Some("m4a"), completion: Completion::Recovered(pipe) })
+            Ok(Prepared {
+                reader: Box::new(reader),
+                byte_len: None,
+                hint: Some("m4a"),
+                completion: Completion::Recovered(pipe),
+            })
         }
         Entry::External(id) => {
             let pipe = YtDlpCliResolver::from_env().stream_authorized_audio(id)?;

@@ -3,8 +3,8 @@
 use super::{PipeAudioReader, ProviderError, Result, YtDlpCliResolver, pipe_buffer, telemetry};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read};
-use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -88,7 +88,10 @@ impl RecoveringAudio {
         let worker_recovering = recovering.clone();
         let worker = std::thread::spawn(move || {
             let mut prefix = Prefix::default();
-            let mut stats = Stats { recovering: worker_recovering, ..Stats::default() };
+            let mut stats = Stats {
+                recovering: worker_recovering,
+                ..Stats::default()
+            };
             let outcome = run(
                 &id,
                 &producer,

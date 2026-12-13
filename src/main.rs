@@ -33,7 +33,10 @@ fn run() -> Result<()> {
     let command = args.next();
     #[cfg(windows)]
     if command.is_none() || command.as_deref() == Some(OsStr::new("gui")) {
-        let entries = args.take(33).map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        let entries = args
+            .take(33)
+            .map(media::Entry::parse)
+            .collect::<Result<Vec<_>>>()?;
         if entries.len() > 32 {
             return Err("GUI supports at most 32 queued sources".into());
         }
@@ -45,7 +48,10 @@ fn run() -> Result<()> {
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-engine-smoke")) {
-        let entries = args.take(33).map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        let entries = args
+            .take(33)
+            .map(media::Entry::parse)
+            .collect::<Result<Vec<_>>>()?;
         return gui::engine_smoke(entries);
     }
     #[cfg(windows)]
