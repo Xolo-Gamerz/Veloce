@@ -48,6 +48,10 @@ fn main() {
             let count: u32 = std::fs::read_to_string(&marker).ok()
                 .and_then(|s| s.parse().ok()).unwrap_or(0) + 1;
             std::fs::write(marker, count.to_string()).unwrap();
+            // Keep each job observable for several 100 ms sampler periods.
+            // Only this test producer is delayed; production sampling and
+            // the exact-byte injection threshold remain unchanged.
+            std::thread::sleep(Duration::from_millis(500));
             if count == 1 {
                 out.write_all(&bytes[..split]).unwrap();
                 out.flush().unwrap();

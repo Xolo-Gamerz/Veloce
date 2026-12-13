@@ -375,8 +375,10 @@ def main():
         assert report["attempts"] == 2 and report["fault_injected"] and report["verified_prefix"], report
         assert report["replayed_prefix_bytes"] == fault_offset and report["published_bytes"] == media.stat().st_size, report
         assert report["recovery_ms"] is not None and report["queued_bytes_at_fault"] <= 2097152, report
+        print("injected_recovery_resources=" + json.dumps(resources), flush=True)
         assert resources["samples"] > 0 and resources["sampled_resolver_tree_peak_ws"] > 0, resources
         assert resources["sampled_combined_peak_ws"] >= resources["sampled_player_peak_ws"], resources
+        assert resources["sampled_combined_peak_ws"] >= resources["sampled_resolver_tree_peak_ws"], resources
         assert resources["post_resolver_exit_playback_samples"] > 0, resources
         assert int(fault_gate.with_suffix(".attempt").read_text()) == 2
         # A normal completion before the requested injection must not be
