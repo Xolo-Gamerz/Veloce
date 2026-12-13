@@ -1,0 +1,54 @@
+name: Studio native prototype
+
+on:
+  pull_request:
+    paths:
+      - 'prototypes/studio-slint/**'
+      - '.github/workflows/studio-prototype.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      SLINT_BACKEND: winit-software
+      SLINT_STYLE: fluent-dark
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: prototypes/studio-slint
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototypes/studio-slint -> target
+          shared-key: studio-slint-preview-v1
+          cache-on-failure: true
+      - name: Compile native preview
+        run: cargo build --release
+      - name: Capture native screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force snapshots | Out-Null
+          foreach ($spec in @(@("home",0,1240,780),@("search",1,1240,780),@("albums",5,1240,780),@("playlists",6,1240,780),@("narrow",0,820,600))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -m pip install pillow
+          python -c "from pathlib import Path; from PIL import Image; [(Image.open(p).save(p.with_suffix('.png')),p.unlink()) for p in Path('snapshots').glob('*.ppm')]"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: studio-native-preview
+          path: |
+            prototypes/studio-slint/target/release/veloce-studio-preview.exe
+            prototypes/studio-slint/snapshots/*.png
+            prototypes/studio-slint/Cargo.lock
+          if-no-files-found: warn

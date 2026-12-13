@@ -1,0 +1,17 @@
+[package]
+name = "veloce-studio-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+slint = { version = "=1.15.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+
+[build-dependencies]
+slint-build = "=1.15.1"
+
+[profile.release]
+opt-level = 2
+lto = false
+debug = 0
+strip = true
