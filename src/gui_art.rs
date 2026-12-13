@@ -122,7 +122,7 @@ impl ArtworkCache {
             .and_then(|id| self.cached.iter().find(|(key, _)| key == id))
             .and_then(|(_, image)| image.as_ref())
         {
-            let dimensions = texture.size_vec2();
+            let dimensions = texture.resolution_vec2();
             let aspect = dimensions.x / dimensions.y;
             let uv = if aspect > 1.0 {
                 egui::Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(1.0 / aspect, 1.0))
@@ -163,6 +163,6 @@ mod tests {
             .encode(&pixels, 480, 360, image::ExtendedColorType::Rgb8)
             .unwrap();
         let image = decode(bytes).unwrap();
-        assert_eq!(image.size, [256, 192]);
+        assert_eq!(image.resolution(), [256, 192]);
     }
 }

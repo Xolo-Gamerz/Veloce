@@ -818,6 +818,7 @@ impl Desktop {
         let mut next = false;
         let mut stop = false;
         let mut repeat = false;
+        let status = self.status();
         let item = self.queue.get(self.selected);
         ui.columns(3, |cols| {
             cols[0].horizontal(|ui| {
@@ -876,7 +877,7 @@ impl Desktop {
                     );
                 });
                 ui.add_space(3.0);
-                ui.label(RichText::new(self.status()).size(10.0).color(MUTED));
+                ui.label(RichText::new(&status).size(10.0).color(MUTED));
             });
             cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().slider_width = 90.0;
@@ -997,8 +998,9 @@ pub fn run(entries: Vec<Entry>, smoke: bool) -> crate::Result<()> {
             visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(57, 50, 76);
             visuals.widgets.active.bg_fill = Color32::from_rgb(71, 60, 95);
             visuals.widgets.noninteractive.fg_stroke.color = TEXT;
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             cc.egui_ctx.set_visuals(visuals);
-            cc.egui_ctx.style_mut(|style| {
+            cc.egui_ctx.style_mut_of(egui::Theme::Dark, |style| {
                 style.spacing.item_spacing = vec2(8.0, 6.0);
                 style.spacing.button_padding = vec2(8.0, 5.0);
                 style
