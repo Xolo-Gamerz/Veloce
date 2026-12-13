@@ -9,11 +9,17 @@ use std::sync::{
 use veloce::providers::external::{PipeAudio, PipeAudioReader, RecoveringAudio, YtDlpCliResolver};
 use veloce::transport::{Cancellation, ResumableReader};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Entry {
     File(OsString),
     Http(String),
     External(String),
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.kind())
+    }
 }
 
 impl Entry {

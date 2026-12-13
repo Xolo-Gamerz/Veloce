@@ -454,7 +454,7 @@ def main():
             capture_output=True, text=True, timeout=25)
         assert live_result.returncode == 0 and "gui_live_queue=pass" in live_result.stdout, live_result
         assert not live_gate.exists(), live_result
-        print("gui_live_queue_fixture=PASS search_during_stream=pass append=pass next=pass circular_wrap=pass stop=pass")
+        print("gui_live_queue_fixture=PASS search_during_stream=pass append=pass dedup=pass direct_selection=pass previous=pass next=pass empty_stop=pass")
         print("prefix_recovery_fixture=PASS exact_prefix=pass mismatch=pass denial=pass short_replay=pass retry_bound=pass")
         print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass startup_cancel=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")

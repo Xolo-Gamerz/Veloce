@@ -1,5 +1,6 @@
 //! Native, same-process desktop shell. The UI never resolves or decodes media.
 use crate::media::Entry;
+use crate::playlist::{Item as Queued, Playlist, Repeat};
 use crate::session::{GuiPlayback, PlaybackCommand, PlaybackPhase, PlaybackSnapshot};
 use eframe::egui::{self, Align, Color32, Frame, Layout, RichText, Ui, vec2};
 #[path = "gui_art.rs"]
@@ -19,6 +20,7 @@ const TEXT: Color32 = Color32::from_rgb(245, 242, 252);
 enum Page {
     Discover,
     Queue,
+    History,
     Sources,
 }
 
@@ -30,6 +32,7 @@ enum Glyph {
     Next,
     Stop,
     Repeat,
+    Shuffle,
     Plus,
     Close,
 }
@@ -107,6 +110,14 @@ fn icon_button(
             p.line_segment([point(-7.0, 4.0), point(-3.0, 0.0)], stroke);
             p.line_segment([point(-7.0, 4.0), point(-3.0, 8.0)], stroke);
         }
+        Glyph::Shuffle => {
+            p.line_segment([point(-8.0, -6.0), point(7.0, 6.0)], stroke);
+            p.line_segment([point(-8.0, 6.0), point(7.0, -6.0)], stroke);
+            for y in [-6.0, 6.0] {
+                p.line_segment([point(7.0, y), point(2.0, y)], stroke);
+                p.line_segment([point(7.0, y), point(7.0, y * 0.2)], stroke);
+            }
+        }
         Glyph::Plus => {
             p.line_segment([point(-6.0, 0.0), point(6.0, 0.0)], stroke);
             p.line_segment([point(0.0, -6.0), point(0.0, 6.0)], stroke);
@@ -142,48 +153,10 @@ fn cover_id(entry: &Entry) -> Option<&str> {
     }
 }
 
-#[derive(Clone)]
-struct Queued {
-    entry: Entry,
-    title: String,
-    subtitle: String,
-    artwork: Option<String>,
-    duration_ms: Option<u64>,
-}
-
-impl From<Entry> for Queued {
-    fn from(entry: Entry) -> Self {
-        let (title, subtitle) = match &entry {
-            Entry::File(path) => (
-                std::path::Path::new(path)
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned(),
-                "Local audio".to_owned(),
-            ),
-            Entry::Http(_) => ("HTTPS audio".to_owned(), "Authorized stream".to_owned()),
-            Entry::External(_) => (
-                "YouTube recording".to_owned(),
-                "External resolver".to_owned(),
-            ),
-        };
-        Self {
-            entry,
-            title,
-            subtitle,
-            artwork: None,
-            duration_ms: None,
-        }
-    }
-}
-
 struct Desktop {
-    queue: Vec<Queued>,
+    list: Playlist,
     page: Page,
     artwork: art::ArtworkCache,
-    selected: usize,
-    repeat: bool,
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
     source: String,
@@ -200,11 +173,9 @@ struct Desktop {
 impl Desktop {
     fn new(entries: Vec<Entry>, smoke: bool) -> Self {
         Self {
-            queue: entries.into_iter().map(Queued::from).collect(),
+            list: Playlist::from_entries(entries),
             page: Page::Discover,
             artwork: art::ArtworkCache::default(),
-            selected: 0,
-            repeat: true,
             playback: None,
             snapshot: None,
             source: String::new(),
@@ -223,113 +194,80 @@ impl Desktop {
         self.playback.is_some()
     }
 
-    fn add(&mut self, item: Queued) {
-        if self.queue.len() >= 32 {
-            self.notice = "Queue full (32 tracks). Remove an upcoming track.".to_owned();
-            return;
-        }
-        let active = self
-            .playback
-            .as_ref()
-            .is_none_or(|p| p.append(item.entry.clone()));
-        self.queue.push(item);
-        self.notice = if active {
-            "Added to queue".to_owned()
+    fn edit_list(&mut self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> bool {
+        if let Some(playback) = &self.playback {
+            if let Some(list) = playback.edit(switch, change) {
+                self.list = list;
+                true
+            } else {
+                self.notice = "Session is stopping; try again after cleanup.".to_owned();
+                false
+            }
         } else {
-            "Added for the next playback session".to_owned()
-        };
+            change(&mut self.list);
+            true
+        }
+    }
+
+    fn add(&mut self, item: Queued) {
+        let mut added = false;
+        if self.edit_list(false, |list| {
+            added = list.add(item);
+            added
+        }) {
+            self.notice = if added { "Added to queue" } else { "Already playing, queued, or queue full" }.to_owned();
+        }
     }
 
     fn add_source(&mut self) {
-        if self.queue.len() >= 32 {
-            self.notice = "Queue full (32 tracks)".to_owned();
-            return;
-        }
         let value = self.source.trim();
-        if value.is_empty() {
-            return;
-        }
+        if value.is_empty() { return; }
         match Entry::parse(value.into()) {
-            Ok(entry) => {
-                self.add(entry.into());
-                self.source.clear();
-            }
-            Err(_) => {
-                self.notice =
-                    "Invalid source. Use a local path, HTTPS URL or yt:video-id.".to_owned()
-            }
+            Ok(entry) => { self.add(entry.into()); self.source.clear(); }
+            Err(_) => self.notice = "Invalid source. Use a local path, HTTPS URL or yt:video-id.".to_owned(),
         }
     }
 
     fn play(&mut self) {
-        if self.busy() || self.queue.is_empty() {
-            return;
-        }
-        self.selected = self.selected.min(self.queue.len() - 1);
-        let entries = self.queue.iter().map(|q| q.entry.clone()).collect();
-        self.playback = Some(GuiPlayback::start(
-            entries,
-            self.selected,
-            self.repeat,
-            self.volume,
-            false,
-        ));
+        if self.busy() { return; }
+        if self.list.current.is_none() { self.list.advance(false); }
+        if self.list.current.is_none() { return; }
+        self.playback = Some(GuiPlayback::start(self.list.clone(), self.volume, false));
         self.snapshot = None;
         self.notice.clear();
     }
 
-    fn command(&self, command: PlaybackCommand) {
+    fn command(&mut self, command: PlaybackCommand) {
         if let Some(playback) = &self.playback {
             playback.command(command);
-        }
-    }
-
-    fn select(&mut self, index: usize) {
-        if index >= self.queue.len() {
-            return;
-        }
-        self.selected = index;
-        if let Some(playback) = &self.playback {
-            if !playback.select(index) {
-                self.notice = "Selected for next session".to_owned();
-            }
-        } else {
+            self.list = playback.snapshot().list;
+        } else if command == PlaybackCommand::Previous && self.list.previous() {
             self.play();
         }
     }
 
+    fn select(&mut self, entry: Entry) {
+        if self.edit_list(true, |list| list.select(&entry)) { self.play(); }
+    }
+
     fn play_result(&mut self, track: Song, immediate: bool) {
-        let Ok(id) = crate::youtube_input::video_id(&track.id) else {
-            return;
-        };
-        if immediate
-            && let Some(index) = self
-                .queue
-                .iter()
-                .position(|q| cover_id(&q.entry) == Some(id.as_str()))
-        {
-            self.select(index);
-            return;
-        }
-        let index = self.queue.len();
-        self.add(Queued {
+        let Ok(id) = crate::youtube_input::video_id(&track.id) else { return; };
+        let item = Queued {
             entry: Entry::External(id),
             title: track.title,
             subtitle: track.artist,
             artwork: track.artwork,
             duration_ms: track.duration_ms,
-        });
-        if immediate && self.queue.len() > index {
-            self.select(index);
-        }
+        };
+        if immediate {
+            if self.edit_list(true, |list| list.play_now(item)) { self.play(); }
+        } else { self.add(item); }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
-            if snapshot.track > 0 {
-                self.selected = (snapshot.track - 1).min(self.queue.len().saturating_sub(1));
-            }
+            self.list = snapshot.list.clone();
             let terminal = matches!(
                 snapshot.phase,
                 PlaybackPhase::Finished | PlaybackPhase::Failed(_)
@@ -422,7 +360,7 @@ impl Desktop {
         let bounds = ui.available_rect_before_wrap();
         let panes = ShellRects::new(bounds);
         self.artwork
-            .begin_frame(self.queue.get(self.selected).and_then(cover_key).as_deref());
+            .begin_frame(self.list.current.as_ref().and_then(cover_key).as_deref());
         ui.painter().rect_filled(bounds, 0, BACK);
         pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| {
             self.navigation(ui)
@@ -446,6 +384,7 @@ impl Desktop {
                             ui.add_space(18.0);
                             self.queue_panel(ui);
                         }
+                        Page::History => self.history_panel(ui),
                         Page::Sources => self.sources(ui),
                     }
                 });
@@ -473,6 +412,7 @@ impl Desktop {
         for (page, label) in [
             (Page::Discover, "Discover"),
             (Page::Queue, "Your queue"),
+            (Page::History, "History"),
             (Page::Sources, "Open audio"),
         ] {
             let active = self.page == page;
@@ -496,7 +436,7 @@ impl Desktop {
         ui.add_space(28.0);
         ui.label(RichText::new("SESSION").size(10.0).color(MUTED).strong());
         ui.add_space(8.0);
-        ui.label(RichText::new(format!("{} tracks queued", self.queue.len())).color(TEXT));
+        ui.label(RichText::new(format!("{} tracks queued", self.list.upcoming.len())).color(TEXT));
         ui.label(RichText::new(self.status()).size(11.0).color(MUTED));
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.label(
@@ -639,7 +579,7 @@ impl Desktop {
                                 ui,
                                 Glyph::Plus,
                                 "Add to queue",
-                                self.queue.len() < 32,
+                                self.list.upcoming.len() < 32,
                                 false,
                                 32.0,
                             ) {
@@ -681,7 +621,7 @@ impl Desktop {
                         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui
                         .add_enabled(
-                            self.queue.len() < 32,
+                            self.list.upcoming.len() < 32,
                             egui::Button::new(RichText::new("Add").color(BACK).strong())
                                 .fill(ACCENT),
                         )
@@ -717,7 +657,7 @@ impl Desktop {
         );
         ui.add_space(13.0);
         let size = ui.available_width().min(250.0);
-        let item = self.queue.get(self.selected);
+        let item = self.list.current.as_ref();
         self.artwork
             .cover(ui, item.and_then(cover_key).as_deref(), size);
         ui.add_space(12.0);
@@ -749,7 +689,7 @@ impl Desktop {
             self.queue_panel(ui);
         } else {
             ui.label(
-                RichText::new(format!("{} tracks in your queue", self.queue.len())).color(MUTED),
+                RichText::new(format!("{} tracks in your queue", self.list.upcoming.len())).color(MUTED),
             );
         }
     }
@@ -759,14 +699,14 @@ impl Desktop {
             ui.label(RichText::new("Up next").size(17.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("{}/32", self.queue.len()))
+                    RichText::new(format!("{}/32", self.list.upcoming.len()))
                         .size(11.0)
                         .color(MUTED),
                 );
             });
         });
         ui.add_space(9.0);
-        if self.queue.is_empty() {
+        if self.list.upcoming.is_empty() {
             ui.label(
                 RichText::new("Add a track from Discover.")
                     .size(12.0)
@@ -776,8 +716,8 @@ impl Desktop {
         }
         let mut remove = None;
         let mut select = None;
-        for (index, item) in self.queue.iter().enumerate() {
-            let active = index == self.selected;
+        for (index, item) in self.list.upcoming.iter().enumerate() {
+            let active = false;
             ui.push_id(("queue-row", index), |ui| {
                 Frame::new()
                     .fill(if active { CARD } else { PANEL })
@@ -807,34 +747,38 @@ impl Desktop {
                                         .on_hover_text(&item.title)
                                         .clicked()
                                     {
-                                        select = Some(index);
+                                        select = Some(item.entry.clone());
                                     }
                                     clipped(ui, &item.subtitle, 10.0, MUTED, false);
                                 },
                             );
                             if icon_button(ui, Glyph::Close, "Remove track", true, false, 25.0) {
-                                remove = Some(index);
+                                remove = Some(item.entry.clone());
                             }
                         });
                     });
             });
             ui.add_space(3.0);
         }
-        if let Some(index) = select {
-            self.select(index);
-        }
-        if let Some(index) = remove {
-            if self.playback.as_ref().is_none_or(|p| p.remove(index)) {
-                self.queue.remove(index);
-                if index < self.selected {
-                    self.selected -= 1;
-                }
-                self.selected = self.selected.min(self.queue.len().saturating_sub(1));
-            } else {
-                self.notice = "Session is stopping; remove after cleanup.".to_owned();
-            }
-        }
+        if let Some(entry) = select { self.select(entry); }
+        if let Some(entry) = remove { self.edit_list(false, |list| list.remove(&entry)); }
         self.notice_line(ui);
+    }
+
+    fn history_panel(&mut self, ui: &mut Ui) {
+        heading(ui, "Recently played", "Session history is not part of Up next.");
+        ui.add_space(16.0);
+        let mut chosen = None;
+        for (index, item) in self.list.history.iter().enumerate() {
+            ui.push_id(("history", index), |ui| {
+                ui.horizontal(|ui| {
+                    self.artwork.cover(ui, cover_key(item).as_deref(), 40.0);
+                    if ui.button(&item.title).clicked() { chosen = Some(item.clone()); }
+                    clipped(ui, &item.subtitle, 11.0, MUTED, false);
+                });
+            });
+        }
+        if let Some(item) = chosen && self.edit_list(true, |list| list.play_now(item)) { self.play(); }
     }
 
     fn player(&mut self, ui: &mut Ui) {
@@ -845,7 +789,7 @@ impl Desktop {
             .is_some_and(|s| s.phase == PlaybackPhase::Paused);
         let rect = ui.max_rect();
         let bar = TransportRects::new(rect);
-        let item = self.queue.get(self.selected);
+        let item = self.list.current.as_ref();
         let mut metadata = child(ui, "track-info", bar.info);
         metadata.horizontal(|ui| {
             self.artwork
@@ -876,8 +820,9 @@ impl Desktop {
         let mut next = false;
         let mut stop = false;
         let mut repeat = false;
+        let mut shuffle = false;
         controls.horizontal(|ui| {
-            previous = icon_button(ui, Glyph::Previous, "Previous track", busy, false, 34.0);
+            previous = icon_button(ui, Glyph::Previous, "Previous track", !self.list.history.is_empty(), false, 34.0);
             toggle = icon_button(
                 ui,
                 if busy && !paused {
@@ -890,7 +835,7 @@ impl Desktop {
                 } else {
                     "Play / resume"
                 },
-                busy || !self.queue.is_empty(),
+                busy || self.list.current.is_some() || !self.list.upcoming.is_empty(),
                 true,
                 44.0,
             );
@@ -899,15 +844,15 @@ impl Desktop {
             repeat = icon_button(
                 ui,
                 Glyph::Repeat,
-                if self.repeat {
-                    "Repeat all: on"
-                } else {
-                    "Repeat all: off"
-                },
+                self.list.repeat.label(),
                 true,
-                self.repeat,
+                self.list.repeat != Repeat::Off,
                 30.0,
             );
+            shuffle = icon_button(ui, Glyph::Shuffle, if self.list.shuffle { "Shuffle: on" } else { "Shuffle: off" }, true, self.list.shuffle, 30.0);
+            if self.list.repeat == Repeat::One {
+                ui.label(RichText::new("1").size(11.0).color(ACCENT));
+            }
         });
         let mut volume = child(ui, "volume", bar.volume);
         volume.horizontal(|ui| {
@@ -937,10 +882,10 @@ impl Desktop {
             self.command(PlaybackCommand::Stop);
         }
         if repeat {
-            self.repeat = !self.repeat;
-            if let Some(playback) = &self.playback {
-                playback.set_repeat(self.repeat);
-            }
+            self.edit_list(false, |list| { list.repeat = list.repeat.cycle(); true });
+        }
+        if shuffle {
+            self.edit_list(false, |list| { list.shuffle = !list.shuffle; true });
         }
         if toggle {
             if !busy {
@@ -959,7 +904,7 @@ impl Desktop {
             .as_ref()
             .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
         let duration =
-            duration.or_else(|| self.queue.get(self.selected).and_then(|q| q.duration_ms));
+            duration.or_else(|| self.list.current.as_ref().and_then(|q| q.duration_ms));
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
@@ -1029,10 +974,10 @@ impl TransportRects {
             egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
         };
         Self {
-            info: row(rect.left(), y, x - 120.0, y + 50.0),
-            controls: row(x - 104.0, y, x + 104.0, y + 50.0),
+            info: row(rect.left(), y, x - 164.0, y + 50.0),
+            controls: row(x - 148.0, y, x + 148.0, y + 50.0),
             volume: row(rect.right() - 178.0, y + 10.0, rect.right(), y + 48.0),
-            status: row(x - 104.0, y + 52.0, x + 104.0, y + 67.0),
+            status: row(x - 148.0, y + 52.0, x + 148.0, y + 67.0),
             progress: row(rect.left(), y + 72.0, rect.right(), rect.bottom()),
         }
     }
@@ -1128,7 +1073,7 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
     if entries.is_empty() || entries.len() > 32 {
         return Err("expected 1-32 media sources".into());
     }
-    let playback = GuiPlayback::start(entries, 0, false, 0.8, true);
+    let playback = GuiPlayback::start(Playlist::from_entries(entries), 0.8, true);
     let start = Instant::now();
     let mut saw_pcm = false;
     loop {
@@ -1152,76 +1097,48 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
 // Real engine + fake external subprocess contract: the first download remains
 // gated while metadata search must finish. Then append, skip and wrap.
 pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
-    if entries.len() != 2 {
-        return Err("queue smoke expects two sources".into());
-    }
+    if entries.len() != 2 { return Err("queue smoke expects two sources".into()); }
     let second = entries.pop().unwrap();
-    let playback = GuiPlayback::start(entries, 0, true, 0.8, true);
-    let wait = |track: usize, pcm: bool| -> crate::Result<()> {
+    let first = entries.pop().unwrap();
+    let mut list = Playlist::default();
+    list.play_now(first.clone().into());
+    let playback = GuiPlayback::start(list, 0.8, true);
+    let wait = |entry: &Entry| -> crate::Result<()> {
         let start = Instant::now();
         loop {
             let s = playback.snapshot();
-            if s.track == track && (!pcm || s.decoded_ms > 0) {
-                return Ok(());
-            }
+            if s.list.current.as_ref().is_some_and(|i| &i.entry == entry)
+                && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 { return Ok(()); }
             if matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
-                || start.elapsed() > Duration::from_secs(8)
-            {
-                return Err(format!(
-                    "queue smoke failed waiting for track {track}: {:?}",
-                    s.phase
-                )
-                .into());
+                || start.elapsed() > Duration::from_secs(8) {
+                return Err(format!("queue smoke failed: {:?}", s.phase).into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    wait(1, true)?;
+    wait(&first)?;
     let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
     let tracks = resolver.search("concurrent fixture")?;
-    if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" {
-        return Err("unexpected concurrent search result".into());
-    }
-    if !playback.append(second) {
-        return Err("live append rejected".into());
-    }
-    if !playback.select(1) {
-        return Err("direct queue selection failed".into());
-    }
-    wait(2, true)?;
+    if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" { return Err("unexpected concurrent search result".into()); }
+    let list = playback.edit(false, |list| {
+        assert!(list.add(second.clone().into()));
+        assert!(!list.add(second.clone().into()));
+        assert!(!list.add(first.clone().into()));
+        true
+    }).ok_or("queue edit rejected")?;
+    assert_eq!(list.upcoming.len(), 1);
+    playback.edit(true, |list| list.select(&second)).ok_or("direct selection failed")?;
+    wait(&second)?;
+    assert!(playback.snapshot().list.upcoming.is_empty());
     playback.command(PlaybackCommand::Previous);
-    wait(1, true)?;
-    playback.command(PlaybackCommand::Previous);
-    wait(2, true)?;
+    wait(&first)?;
+    playback.edit(false, |list| list.add(second.clone().into())).ok_or("append failed")?;
     playback.command(PlaybackCommand::Next);
-    wait(1, true)?;
-    if !playback.remove(0) {
-        return Err("current track removal failed".into());
-    }
-    // Track 1 now denotes the previously appended local source. Wait for
-    // its new PCM, then remove the last source and verify cleanup.
-    let start = Instant::now();
-    loop {
-        let s = playback.snapshot();
-        if s.track == 1 && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(8)
-            || matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
-        {
-            return Err("current removal did not transition".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    playback.set_repeat(false);
-    if !playback.remove(0) {
-        return Err("last track removal failed".into());
-    }
+    wait(&second)?;
+    playback.command(PlaybackCommand::Next);
     let start = Instant::now();
     while playback.snapshot().phase != PlaybackPhase::Finished {
-        if start.elapsed() > Duration::from_secs(8) {
-            return Err("empty queue did not stop".into());
-        }
+        if start.elapsed() > Duration::from_secs(8) { return Err("empty queue did not stop".into()); }
         std::thread::sleep(Duration::from_millis(10));
     }
     println!("gui_live_queue=pass");
@@ -1235,12 +1152,12 @@ mod tests {
     #[test]
     fn queue_limits_and_private_labels() {
         let mut app = Desktop::new(Vec::new(), false);
-        for _ in 0..35 {
-            app.add(Entry::Http("https://private.invalid/?signature=secret".to_owned()).into());
+        for i in 0..35 {
+            app.add(Entry::Http(format!("https://private.invalid/{i}?signature=secret")).into());
         }
-        assert_eq!(app.queue.len(), 32);
-        assert_eq!(app.queue[0].title, "HTTPS audio");
-        assert!(!app.queue[0].subtitle.contains("secret"));
+        assert_eq!(app.list.upcoming.len(), 32);
+        assert_eq!(app.list.upcoming[0].title, "HTTPS audio");
+        assert!(!app.list.upcoming[0].subtitle.contains("secret"));
         assert_eq!(clock(272788), "4:32");
     }
 
@@ -1285,7 +1202,7 @@ mod tests {
             duration_ms: Some(180_000),
             artwork: None,
         });
-        for page in [Page::Discover, Page::Queue, Page::Sources] {
+        for page in [Page::Discover, Page::Queue, Page::History, Page::Sources] {
             app.page = page;
             let output = ctx.run_ui(input.clone(), |ui| app.draw(ui));
             assert!(!output.shapes.is_empty());

@@ -1,5 +1,6 @@
 //! Single-output interactive streaming queue. At most one audio resolver job.
 use crate::media::{self, Cancel, Entry};
+use crate::playlist::Playlist;
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use serde_json::{Value, json};
@@ -473,81 +474,17 @@ pub enum PlaybackPhase {
     Failed(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PlaybackSnapshot {
-    pub track: usize,
+    pub list: Playlist,
     pub decoded_ms: u64,
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
 }
 
-const MAX_GUI_QUEUE: usize = 32;
-
 struct LiveQueue {
-    entries: Vec<Entry>,
-    current: usize,
-    jump: Option<usize>,
-    repeat: bool,
+    list: Playlist,
     accepting: bool,
-}
-
-impl LiveQueue {
-    fn previous(&self) -> usize {
-        let current = self.jump.unwrap_or(self.current);
-        if current > 0 {
-            current - 1
-        } else if self.repeat {
-            self.entries.len().saturating_sub(1)
-        } else {
-            0
-        }
-    }
-
-    fn advance(&mut self) -> bool {
-        if let Some(index) = self.jump.take() {
-            self.current = index;
-            return true;
-        }
-        if self.current + 1 < self.entries.len() {
-            self.current += 1;
-            true
-        } else if self.repeat && !self.entries.is_empty() {
-            self.current = 0;
-            true
-        } else {
-            self.accepting = false;
-            false
-        }
-    }
-
-    fn append(&mut self, entry: Entry) -> bool {
-        if !self.accepting || self.entries.len() >= MAX_GUI_QUEUE {
-            return false;
-        }
-        self.entries.push(entry);
-        true
-    }
-
-    // Return whether the current source was removed. The caller handles
-    // cancellation and an explicit jump to the successor under the same lock.
-    fn remove(&mut self, index: usize) -> Option<bool> {
-        if !self.accepting || index >= self.entries.len() {
-            return None;
-        }
-        let removed_current = index == self.current;
-        self.entries.remove(index);
-        self.jump = self.jump.and_then(|target| {
-            if target == index {
-                None
-            } else {
-                Some(target - usize::from(target > index))
-            }
-        });
-        if index < self.current {
-            self.current -= 1;
-        }
-        Some(removed_current)
-    }
 }
 
 pub struct GuiPlayback {
@@ -558,22 +495,9 @@ pub struct GuiPlayback {
 }
 
 impl GuiPlayback {
-    pub fn start(
-        mut entries: Vec<Entry>,
-        start_index: usize,
-        repeat: bool,
-        volume: f32,
-        headless: bool,
-    ) -> Self {
-        entries.truncate(MAX_GUI_QUEUE);
-        let current = start_index.min(entries.len().saturating_sub(1));
-        let queue = Arc::new(Mutex::new(LiveQueue {
-            entries,
-            current,
-            jump: None,
-            repeat,
-            accepting: true,
-        }));
+    pub fn start(mut list: Playlist, volume: f32, headless: bool) -> Self {
+        if list.current.is_none() { list.advance(false); }
+        let queue = Arc::new(Mutex::new(LiveQueue { list, accepting: true }));
         let control = Arc::new(Control {
             gui: true,
             volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
@@ -611,92 +535,25 @@ impl GuiPlayback {
         }
     }
 
-    pub fn append(&self, entry: Entry) -> bool {
-        self.queue.lock().unwrap().append(entry)
-    }
-
-    // Queue -> control is the lock order used by both the worker and UI.
-    // Selection is an explicit transition, not a separate playback session.
-    pub fn select(&self, index: usize) -> bool {
+    /// Queue -> control lock order is shared by UI and worker. Switches mutate
+    /// current and cancel the old decoder atomically relative to track completion.
+    pub fn edit(&self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> Option<Playlist> {
         let mut queue = self.queue.lock().unwrap();
-        if !queue.accepting || index >= queue.entries.len() || self.control.action() == Action::Quit
-        {
-            return false;
-        }
-        if self.control.state.lock().unwrap().track == 0 {
-            queue.current = index;
-            queue.jump = None;
-        } else {
-            queue.jump = Some(index);
+        if !queue.accepting || self.control.action() == Action::Quit { return None; }
+        if change(&mut queue.list) && switch && self.control.state.lock().unwrap().track != 0 {
             self.control.command("skip", None);
         }
-        true
-    }
-
-    pub fn remove(&self, index: usize) -> bool {
-        let mut queue = self.queue.lock().unwrap();
-        if self.control.action() == Action::Quit {
-            return false;
-        }
-        let Some(removed_current) = queue.remove(index) else {
-            return false;
-        };
-        if removed_current {
-            if queue.entries.is_empty()
-                || (queue.current >= queue.entries.len() && !queue.repeat && queue.jump.is_none())
-            {
-                queue.accepting = false;
-                queue.current = queue.entries.len().saturating_sub(1);
-                self.control.command("quit", None);
-            } else {
-                let target = queue
-                    .jump
-                    .take()
-                    .unwrap_or(if queue.current < queue.entries.len() {
-                        queue.current
-                    } else {
-                        0
-                    });
-                queue.current = target;
-                if self.control.state.lock().unwrap().track != 0 {
-                    queue.jump = Some(target);
-                    self.control.command("skip", None);
-                }
-            }
-        }
-        true
-    }
-
-    pub fn set_repeat(&self, repeat: bool) {
-        self.queue.lock().unwrap().repeat = repeat;
+        Some(queue.list.clone())
     }
 
     pub fn command(&self, command: PlaybackCommand) {
-        if command == PlaybackCommand::Previous {
-            let mut queue = self.queue.lock().unwrap();
-            if queue.accepting && !queue.entries.is_empty() && self.control.action() != Action::Quit
-            {
-                let index = queue.previous();
-                if self.control.state.lock().unwrap().track == 0 {
-                    queue.current = index;
-                    queue.jump = None;
-                } else {
-                    queue.jump = Some(index);
-                    self.control.command("skip", None);
-                }
-            }
-            return;
+        match command {
+            PlaybackCommand::Next => { self.edit(true, |list| { list.advance(false); true }); }
+            PlaybackCommand::Previous => { self.edit(true, Playlist::previous); }
+            PlaybackCommand::Pause => self.control.command("pause", None),
+            PlaybackCommand::Resume => self.control.command("resume", None),
+            PlaybackCommand::Stop => self.control.command("quit", None),
         }
-        self.control.command(
-            match command {
-                PlaybackCommand::Pause => "pause",
-                PlaybackCommand::Resume => "resume",
-                PlaybackCommand::Next => "skip",
-                PlaybackCommand::Previous => unreachable!(),
-                PlaybackCommand::Stop => "quit",
-            },
-            None,
-        );
     }
 
     pub fn set_volume(&self, value: f32) {
@@ -727,11 +584,7 @@ impl GuiPlayback {
             }
         });
         PlaybackSnapshot {
-            track: if state.track == 0 || queue.entries.is_empty() {
-                0
-            } else {
-                queue.current + 1
-            },
+            list: queue.list.clone(),
             decoded_ms: state.decoded_ms,
             duration_ms: state.duration_ms,
             phase,
@@ -757,27 +610,26 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
     let device = output.as_ref().map(|stream| stream.mixer());
     loop {
         let entry = {
-            let q = queue.lock().unwrap();
-            let Some(entry) = q.entries.get(q.current) else {
+            let mut q = queue.lock().unwrap();
+            let Some(item) = q.list.current.as_ref() else {
+                q.accepting = false;
                 break;
             };
-            if !control.begin(q.current + 1) {
-                break;
-            }
-            entry.clone()
+            if !control.begin(1) { break; }
+            item.entry.clone()
         };
         let result = run_track(control, &entry, device);
         let mut q = queue.lock().unwrap();
         match control.end() {
             Action::Quit => break,
-            Action::Skip => {}
+            Action::Skip => {} // The explicit command already selected the next item.
             Action::Run => {
-                let Some(_) = result? else {
-                    return Err("track ended without PCM".into());
-                };
+                let Some(_) = result? else { return Err("track ended without PCM".into()); };
+                q.list.advance(true);
             }
         }
-        if !q.advance() {
+        if q.list.current.is_none() {
+            q.accepting = false;
             break;
         }
     }
@@ -787,49 +639,6 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mutable_queue_wraps_and_adjusts_indices() {
-        let mut queue = LiveQueue {
-            entries: vec![Entry::File("a.wav".into()), Entry::File("b.wav".into())],
-            current: 0,
-            jump: None,
-            repeat: true,
-            accepting: true,
-        };
-        assert_eq!(queue.previous(), 1);
-        queue.repeat = false;
-        assert_eq!(queue.previous(), 0);
-        queue.repeat = true;
-        assert!(queue.append(Entry::File("c.wav".into())));
-        assert_eq!(queue.remove(1), Some(false));
-        assert!(queue.advance());
-        assert_eq!(queue.current, 1);
-        assert!(matches!(&queue.entries[1], Entry::File(path) if path == "c.wav"));
-        assert!(queue.advance());
-        assert_eq!(queue.current, 0);
-        queue.repeat = false;
-        assert!(queue.advance());
-        assert!(!queue.advance());
-        assert!(!queue.append(Entry::File("late.wav".into())));
-        let mut queue = LiveQueue {
-            entries: vec![
-                Entry::File("a.wav".into()),
-                Entry::File("b.wav".into()),
-                Entry::File("c.wav".into()),
-            ],
-            current: 1,
-            jump: Some(2),
-            repeat: true,
-            accepting: true,
-        };
-        assert_eq!(queue.remove(0), Some(false));
-        assert_eq!(queue.current, 0);
-        assert_eq!(queue.jump, Some(1));
-        assert!(queue.advance());
-        assert_eq!(queue.current, 1);
-        assert!(matches!(&queue.entries[1], Entry::File(path) if path == "c.wav"));
-    }
 
     #[test]
     fn skip_is_track_scoped_but_quit_is_session_scoped() {

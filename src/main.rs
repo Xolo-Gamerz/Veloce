@@ -2,6 +2,8 @@
 mod gui;
 #[cfg(windows)]
 mod media;
+#[cfg(windows)]
+mod playlist;
 mod queue;
 mod range;
 #[cfg(windows)]
