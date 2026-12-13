@@ -355,7 +355,9 @@ impl PipeAudio {
             Err(_) => return Err(ProviderError::ResolverProcessControl),
         }
         self.reader.cancel();
-        self.job.as_ref().ok_or(ProviderError::ResolverProcessControl)?
+        self.job
+            .as_ref()
+            .ok_or(ProviderError::ResolverProcessControl)?
             .terminate(INJECTED_EXIT)?;
         self.finish_child(true)
     }
@@ -392,10 +394,16 @@ impl PipeAudio {
             let reason = child_error(&stderr);
             // A known terminal upstream error must never become retryable
             // just because a benchmark termination raced with its exit.
-            if matches!(reason, ProviderError::HttpForbidden | ProviderError::HttpUnauthorized |
-                ProviderError::RateLimited | ProviderError::BotVerificationRequired |
-                ProviderError::LoginRequired | ProviderError::AgeVerificationRequired |
-                ProviderError::NoDirectAudio) {
+            if matches!(
+                reason,
+                ProviderError::HttpForbidden
+                    | ProviderError::HttpUnauthorized
+                    | ProviderError::RateLimited
+                    | ProviderError::BotVerificationRequired
+                    | ProviderError::LoginRequired
+                    | ProviderError::AgeVerificationRequired
+                    | ProviderError::NoDirectAudio
+            ) {
                 return Err(reason);
             }
             if status.code() != Some(INJECTED_EXIT as i32) {

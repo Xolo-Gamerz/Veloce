@@ -76,7 +76,15 @@ impl RecoveringAudio {
         let worker = std::thread::spawn(move || {
             let mut prefix = Prefix::default();
             let mut stats = Stats::default();
-            let outcome = run(&id, &producer, &worker_active, &jobs, inject_after, &mut prefix, &mut stats);
+            let outcome = run(
+                &id,
+                &producer,
+                &worker_active,
+                &jobs,
+                inject_after,
+                &mut prefix,
+                &mut stats,
+            );
             jobs.lock().unwrap().done();
             println!(
                 "bench_recovery={}",
@@ -190,7 +198,9 @@ fn run(
         let mut inject = false;
         loop {
             let limit = if attempt == 0 {
-                inject_after.map_or(bytes.len(), |target| (target - prefix.bytes).min(bytes.len() as u64) as usize)
+                inject_after.map_or(bytes.len(), |target| {
+                    (target - prefix.bytes).min(bytes.len() as u64) as usize
+                })
             } else {
                 bytes.len()
             };
@@ -210,7 +220,9 @@ fn run(
                     prefix.verify(&replay)?;
                     verified = true;
                     stats.verified_prefix = true;
-                    stats.recovery_ms = stats.recovery_started.map(|start| start.elapsed().as_millis());
+                    stats.recovery_ms = stats
+                        .recovery_started
+                        .map(|start| start.elapsed().as_millis());
                 }
             }
             if !chunk.is_empty() {

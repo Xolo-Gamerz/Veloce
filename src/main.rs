@@ -110,7 +110,12 @@ fn run() -> Result<()> {
             None => None,
             Some(flag) if flag == "--fault-after-bytes" => {
                 let value = args.next().ok_or("missing fault byte offset")?;
-                Some(value.to_str().ok_or("invalid fault byte offset")?.parse::<u64>()?)
+                Some(
+                    value
+                        .to_str()
+                        .ok_or("invalid fault byte offset")?
+                        .parse::<u64>()?,
+                )
             }
             _ => return Err("expected --fault-after-bytes N".into()),
         };
