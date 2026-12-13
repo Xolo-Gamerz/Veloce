@@ -973,10 +973,23 @@ impl Desktop {
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 5.0), egui::Sense::hover());
+            let enabled = duration.is_some_and(|n| n > 0) && busy && width > 0.0;
+            let sense = if enabled {
+                egui::Sense::click_and_drag()
+            } else {
+                egui::Sense::hover()
+            };
+            let (hit, response) = ui.allocate_exact_size(vec2(width, 14.0), sense);
+            let rect = egui::Rect::from_center_size(hit.center(), vec2(width, 5.0));
             ui.painter().rect_filled(rect, 3, CARD);
             if let Some(total) = duration.filter(|n| *n > 0) {
-                let fraction = (ms as f32 / total as f32).clamp(0.0, 1.0);
+                let pointer = response.interact_pointer_pos().filter(|_| enabled);
+                let fraction = pointer
+                    .map(|p| ((p.x - hit.left()) / hit.width()).clamp(0.0, 1.0))
+                    .unwrap_or_else(|| (ms as f32 / total as f32).clamp(0.0, 1.0));
+                if pointer.is_some() && (response.clicked() || response.drag_stopped()) {
+                    self.command(PlaybackCommand::Seek((fraction * total as f32) as u64));
+                }
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(
                         rect.min,
@@ -986,7 +999,7 @@ impl Desktop {
                     ACCENT,
                 );
             }
-            response.on_hover_text("Decoded audio position — seeking is not available yet");
+            response.on_hover_text("Click or drag to seek");
             ui.label(
                 RichText::new(duration.map_or("--:--".to_owned(), clock))
                     .size(11.0)

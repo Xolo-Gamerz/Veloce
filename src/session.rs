@@ -4,9 +4,13 @@ use crate::playlist::Playlist;
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use serde_json::{Value, json};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "seek_cache.rs"]
+mod seek_cache;
+use seek_cache::SharedInput;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Action {
@@ -23,6 +27,7 @@ struct State {
     track: usize,
     cancel: Option<Cancel>,
     decoded_ms: u64,
+    pending_seek: Option<u64>,
     duration_ms: Option<u64>,
     phase: &'static str,
     sink: Option<Arc<Sink>>,
@@ -131,13 +136,21 @@ impl Control {
         self.changed.notify_all();
     }
 
+    fn seek(&self, ms: u64) {
+        let mut state = self.state.lock().unwrap();
+        if self.gui && state.track != 0 && state.action == Action::Run {
+            state.pending_seek = Some(state.duration_ms.map_or(ms, |d| ms.min(d)));
+            self.changed.notify_all();
+        }
+    }
+
     fn action(&self) -> Action {
         self.state.lock().unwrap().action
     }
 
     fn wait_running(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        while state.paused && state.action == Action::Run {
+        while state.paused && state.action == Action::Run && state.pending_seek.is_none() {
             state = self.changed.wait(state).unwrap();
         }
         state.action == Action::Run
@@ -147,6 +160,9 @@ impl Control {
     fn wait_playback(&self, mut remaining: Duration) -> bool {
         let mut state = self.state.lock().unwrap();
         while state.action == Action::Run {
+            if state.pending_seek.is_some() {
+                return true;
+            }
             if state.paused {
                 state = self.changed.wait(state).unwrap();
             } else if remaining.is_zero() {
@@ -230,14 +246,18 @@ fn play_track(
     hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<Decoded>> {
-    let mut builder = Decoder::builder().with_data(reader);
-    if let Some(byte_len) = byte_len {
-        builder = builder.with_byte_len(byte_len);
-    }
-    if let Some(hint) = hint {
-        builder = builder.with_hint(hint);
-    }
-    let mut source = builder.build()?;
+    let mut input = SharedInput::new(reader, control.gui && byte_len.is_none())?;
+    let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
+        let mut builder = Decoder::builder().with_data(input);
+        if let Some(byte_len) = byte_len {
+            builder = builder.with_byte_len(byte_len).with_seekable(true);
+        }
+        if let Some(hint) = hint {
+            builder = builder.with_hint(hint);
+        }
+        Ok(builder.build()?)
+    };
+    let mut source = build(input.clone())?;
     let declared_duration = source
         .total_duration()
         .map(|d| d.as_secs_f64())
@@ -251,15 +271,66 @@ fn play_track(
     }
     let block = (rate as usize / 4) * usize::from(channels);
     let (mixer, mut rendered) = rodio::mixer::mixer(channels, rate);
-    let sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
+    let mut sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
     if device.is_some() {
         control.attach_sink(sink.clone());
     }
     let mut count = 0u64;
     let mut fingerprint = 0xcbf29ce484222325u64;
+    let mut eof = false;
     loop {
         if !control.wait_running() {
             return Ok(None);
+        }
+        let requested = control.state.lock().unwrap().pending_seek.take();
+        if let Some(ms) = requested {
+            let target = ms.saturating_mul(u64::from(rate)) / 1000 * u64::from(channels);
+            // Fragmented stdout has no random-access index. Rewind compressed
+            // data and decode/discard; forward seeks reuse the current cursor.
+            if byte_len.is_some() && source.try_seek(Duration::from_millis(ms)).is_ok() {
+                count = target;
+            } else {
+                if target < count || byte_len.is_some() {
+                    if input.seek(SeekFrom::Start(0)).is_err() {
+                        // The bounded replay budget was exceeded. Keep playing.
+                        continue;
+                    }
+                    source = build(input.clone())?;
+                    count = 0;
+                }
+                sink.stop();
+                while count < target {
+                    if control.action() != Action::Run {
+                        return Ok(None);
+                    }
+                    if control.state.lock().unwrap().pending_seek.is_some() {
+                        break;
+                    }
+                    let n = (target - count).min(block as u64) as usize;
+                    let discarded = source.by_ref().take(n).count();
+                    count += discarded as u64;
+                    if discarded < n {
+                        break;
+                    }
+                }
+            }
+            sink.stop();
+            sink = Arc::new(Sink::connect_new(device.unwrap_or(&mixer)));
+            if device.is_some() {
+                control.attach_sink(sink.clone());
+            }
+            let mut state = control.state.lock().unwrap();
+            state.decoded_ms = count * 1000 / (u64::from(rate) * u64::from(channels));
+            state.phase = "playing";
+            eof = false;
+            continue;
+        }
+        if eof {
+            if device.is_none() || sink.empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
         }
         if device.is_some() && sink.len() >= 4 {
             std::thread::sleep(Duration::from_millis(10));
@@ -270,7 +341,8 @@ fn play_track(
             return Ok(None);
         }
         if samples.is_empty() {
-            break;
+            eof = true;
+            continue;
         }
         let len = samples.len();
         for sample in &samples {
@@ -282,11 +354,15 @@ fn play_track(
         }
         {
             let mut state = control.state.lock().unwrap();
-            while state.paused && state.action == Action::Run {
+            while state.paused && state.action == Action::Run && state.pending_seek.is_none() {
                 state = control.changed.wait(state).unwrap();
             }
             if state.action != Action::Run {
                 return Ok(None);
+            }
+            if state.pending_seek.is_some() {
+                count += len as u64;
+                continue;
             }
             sink.append(SamplesBuffer::new(channels, rate, samples));
             let first = count == 0;
@@ -306,14 +382,6 @@ fn play_track(
             if !control.wait_playback(Duration::from_secs_f64(seconds)) {
                 return Ok(None);
             }
-        }
-    }
-    if device.is_some() {
-        while !sink.empty() {
-            if !control.wait_running() {
-                return Ok(None);
-            }
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
     if control.action() != Action::Run {
@@ -461,6 +529,7 @@ pub enum PlaybackCommand {
     Next,
     Previous,
     Stop,
+    Seek(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -571,6 +640,7 @@ impl GuiPlayback {
             PlaybackCommand::Pause => self.control.command("pause", None),
             PlaybackCommand::Resume => self.control.command("resume", None),
             PlaybackCommand::Stop => self.control.command("quit", None),
+            PlaybackCommand::Seek(ms) => self.control.seek(ms),
         }
     }
 
@@ -661,6 +731,23 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seek_requests_coalesce_and_wake_paused_playback() {
+        let control = Control {
+            gui: true,
+            ..Control::default()
+        };
+        assert!(control.begin(1));
+        control.state.lock().unwrap().duration_ms = Some(4000);
+        control.command("pause", None);
+        control.seek(1000);
+        control.seek(5000);
+        assert!(control.wait_running());
+        let state = control.state.lock().unwrap();
+        assert_eq!(state.pending_seek, Some(4000));
+        assert!(state.paused);
+    }
 
     #[test]
     fn skip_is_track_scoped_but_quit_is_session_scoped() {
