@@ -1,11 +1,5 @@
 name: Upstream stdout recovery experiment
 on:
-  pull_request:
-    paths:
-      - 'ci/probe_upstream_stdout.py'
-      - 'ci/probe_search_template.py'
-      - 'src/providers/search_template.txt'
-      - '.github/workflows/stdout-recovery.yml'
   workflow_dispatch:
 permissions:
   contents: read

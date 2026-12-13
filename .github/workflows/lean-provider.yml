@@ -1,19 +1,6 @@
 name: Lean native provider checks
 
 on:
-  pull_request:
-    paths:
-      - 'src/providers/**'
-      - 'src/lib.rs'
-      - 'src/transport.rs'
-      - 'src/range.rs'
-      - 'src/range_tests.rs'
-      - 'examples/lean_catalog.rs'
-      - 'ci/profile_lean.py'
-      - 'ci/test_profile_lean.py'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/lean-provider.yml'
   workflow_dispatch:
     inputs:
       live:

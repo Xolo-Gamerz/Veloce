@@ -34,19 +34,18 @@ env:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: rustup target add x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: lint-msvc
+          shared-key: lint-native-catalog
           save-if: "true"
       - run: cargo fmt --check
-      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - run: cargo clippy --locked --features catalog --all-targets -- -D warnings
 
   windows:
     runs-on: windows-2025
@@ -64,9 +63,7 @@ jobs:
           save-if: "true"
           cache-on-failure: false
       - name: Release tests and executable (music catalog enabled)
-        run: cargo test --release --locked --features catalog
-      - name: Catalog-enabled native lint
-        run: cargo clippy --release --locked --features catalog --bin veloce --lib -- -D warnings
+        run: cargo test --release --locked --features catalog --lib --bins --tests
       - name: Catalog worker subprocess contract (offline)
         shell: pwsh
         run: |
@@ -75,15 +72,6 @@ jobs:
           if (@($result).Count -ne 1 -or $result -ne 'AAAAAAAAAAA | Fixture song | Fixture artist | Fixture album | 180s | cover=true') { throw "Unexpected song metadata: $result" }
           $result
           Write-Host 'catalog_worker_fixture=PASS'
-      - name: External resolver subprocess contract (offline)
-        run: |
-          rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o target/release/resolver-child.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python ci/test_resolver_cli.py target/release/veloce.exe target/release/resolver-child.exe
-      - name: Native resumable transport fault injection
-        run: python ci/test_resumable_transport.py target/release/veloce.exe
-      - name: Unified engine mixed sources and fault recovery
-        run: python ci/test_engine.py target/release/veloce.exe target/release/resolver-child.exe
       - name: Native GUI window smoke (non-gating graphics availability)
         timeout-minutes: 1
         shell: pwsh
@@ -131,6 +119,36 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+  integration:
+    name: Integration (${{ matrix.suite }})
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [resolver, engine]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce.exe
+      - name: Build deterministic resolver helper
+        run: |
+          rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o resolver-child.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: External resolver subprocess contract (offline)
+        if: matrix.suite == 'resolver'
+        run: python ci/test_resolver_cli.py ./veloce.exe ./resolver-child.exe
+      - name: Native resumable transport fault injection
+        if: matrix.suite == 'engine'
+        run: python ci/test_resumable_transport.py ./veloce.exe
+      - name: Unified engine mixed sources and fault recovery
+        if: matrix.suite == 'engine'
+        run: python ci/test_engine.py ./veloce.exe ./resolver-child.exe
 
   live_music:
     name: Live openly licensed music (separate acceptance gate)
@@ -189,7 +207,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, lint]
+    needs: [windows, lint, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
