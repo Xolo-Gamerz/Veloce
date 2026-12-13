@@ -90,7 +90,10 @@ impl Desktop {
             self.notice = "Queue full (32 tracks). Remove an upcoming track.".to_owned();
             return;
         }
-        let active = self.playback.as_ref().is_none_or(|p| p.append(item.entry.clone()));
+        let active = self
+            .playback
+            .as_ref()
+            .is_none_or(|p| p.append(item.entry.clone()));
         self.queue.push(item);
         self.notice = if active {
             "Added to queue".to_owned()
@@ -127,7 +130,11 @@ impl Desktop {
         self.selected = self.selected.min(self.queue.len() - 1);
         let entries = self.queue.iter().map(|q| q.entry.clone()).collect();
         self.playback = Some(GuiPlayback::start(
-            entries, self.selected, self.repeat, self.volume, false,
+            entries,
+            self.selected,
+            self.repeat,
+            self.volume,
+            false,
         ));
         self.snapshot = None;
         self.notice.clear();
@@ -143,8 +150,7 @@ impl Desktop {
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
             if snapshot.track > 0 {
-                self.selected =
-                    (snapshot.track - 1).min(self.queue.len().saturating_sub(1));
+                self.selected = (snapshot.track - 1).min(self.queue.len().saturating_sub(1));
             }
             let terminal = matches!(
                 snapshot.phase,
@@ -302,10 +308,7 @@ impl Desktop {
                     let submit =
                         search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui
-                        .add_enabled(
-                            self.search.is_none(),
-                            egui::Button::new("Search"),
-                        )
+                        .add_enabled(self.search.is_none(), egui::Button::new("Search"))
                         .clicked()
                         || submit
                     {
@@ -332,10 +335,7 @@ impl Desktop {
                     let submit =
                         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui
-                        .add_enabled(
-                            self.queue.len() < 32,
-                            egui::Button::new("Add"),
-                        )
+                        .add_enabled(self.queue.len() < 32, egui::Button::new("Add"))
                         .clicked()
                         || submit
                     {
@@ -346,7 +346,11 @@ impl Desktop {
                     ui.label(RichText::new(&self.notice).color(ACCENT));
                 }
                 if self.busy() {
-                    ui.label(RichText::new("Add tracks without interrupting playback.").small().color(MUTED));
+                    ui.label(
+                        RichText::new("Add tracks without interrupting playback.")
+                            .small()
+                            .color(MUTED),
+                    );
                 }
             });
         ui.add_space(20.0);
@@ -364,10 +368,7 @@ impl Desktop {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(
-                            self.queue.len() < 32,
-                            egui::Button::new("+ Queue"),
-                        )
+                        .add_enabled(self.queue.len() < 32, egui::Button::new("+ Queue"))
                         .clicked()
                     {
                         add = Some(track.clone());
@@ -426,7 +427,10 @@ impl Desktop {
                                 ui.label(RichText::new(&item.title).strong());
                                 ui.label(RichText::new(&item.subtitle).small().color(MUTED));
                             });
-                            if ui.add_enabled(!busy || index > self.selected, egui::Button::new("×")).clicked() {
+                            if ui
+                                .add_enabled(!busy || index > self.selected, egui::Button::new("×"))
+                                .clicked()
+                            {
                                 remove = Some(index);
                             }
                         });
@@ -438,14 +442,20 @@ impl Desktop {
             self.selected = index;
         }
         if let Some(index) = remove {
-            if self.playback.as_ref().is_none_or(|p| p.remove_upcoming(index)) {
+            if self
+                .playback
+                .as_ref()
+                .is_none_or(|p| p.remove_upcoming(index))
+            {
                 self.queue.remove(index);
                 if index < self.selected {
                     self.selected -= 1;
                 }
                 self.selected = self.selected.min(self.queue.len().saturating_sub(1));
             } else {
-                self.notice = "Cannot remove the current or previously played track during playback.".to_owned();
+                self.notice =
+                    "Cannot remove the current or previously played track during playback."
+                        .to_owned();
             }
         }
     }
@@ -617,7 +627,11 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
             if matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
                 || start.elapsed() > Duration::from_secs(8)
             {
-                return Err(format!("queue smoke failed waiting for track {track}: {:?}", s.phase).into());
+                return Err(format!(
+                    "queue smoke failed waiting for track {track}: {:?}",
+                    s.phase
+                )
+                .into());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
