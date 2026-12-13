@@ -1,5 +1,5 @@
 //! Experimental, user-installed resolver for media the user is authorized to stream.
-//! No vendored runtime, browser, credential extraction, custom verification or retries.
+//! No vendored runtime, browser, credential extraction or custom access verification.
 use super::{ProviderError, Result, StreamResolver, StreamTicket};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
@@ -23,6 +23,9 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 mod pipe_buffer;
 #[path = "telemetry.rs"]
 mod telemetry;
+#[path = "recovery.rs"]
+mod recovery;
+pub use recovery::RecoveringAudio;
 pub use pipe_buffer::PipeAudioReader;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
@@ -300,6 +303,8 @@ pub struct PipeAudio {
     reader: PipeAudioReader,
     stderr: mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
     workers: [Option<std::thread::JoinHandle<()>>; 2],
+    observed_duration: Option<f64>,
+    observed_peak: Option<usize>,
     _flight: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -350,6 +355,7 @@ impl PipeAudio {
             .as_ref()
             .ok_or(ProviderError::ResolverProcessControl)?
             .peak_commit()?;
+        self.observed_peak = Some(peak);
         drop(self.job.take());
         let (stderr, oversized) = self
             .stderr
@@ -359,6 +365,7 @@ impl PipeAudio {
         if oversized {
             return Err(ProviderError::ResolverOutputTooLarge);
         }
+        self.observed_duration = pipe_duration(&stderr).ok();
         if !status.success() {
             let code = status.code().unwrap_or(-1);
             eprintln!("pipe_failure_stage=child_exit code={code}");
@@ -369,16 +376,19 @@ impl PipeAudio {
                 reason
             });
         }
-        let text = std::str::from_utf8(&stderr).map_err(|_| ProviderError::InvalidResponse)?;
-        let mut metadata = text.lines().filter_map(|line| line.strip_prefix(PIPE_META));
-        let value: Value =
-            serde_json::from_str(metadata.next().ok_or(ProviderError::InvalidResponse)?)
-                .map_err(|_| ProviderError::InvalidResponse)?;
-        if metadata.next().is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
-        Ok((validate_audio_metadata(&value)?, peak))
+        Ok((self.observed_duration.ok_or(ProviderError::InvalidResponse)?, peak))
     }
+}
+
+fn pipe_duration(stderr: &[u8]) -> Result<f64> {
+    let text = std::str::from_utf8(stderr).map_err(|_| ProviderError::InvalidResponse)?;
+    let mut metadata = text.lines().filter_map(|line| line.strip_prefix(PIPE_META));
+    let value: Value = serde_json::from_str(metadata.next().ok_or(ProviderError::InvalidResponse)?)
+        .map_err(|_| ProviderError::InvalidResponse)?;
+    if metadata.next().is_some() {
+        return Err(ProviderError::InvalidResponse);
+    }
+    validate_audio_metadata(&value)
 }
 
 impl Drop for PipeAudio {
@@ -401,13 +411,6 @@ impl YtDlpCliResolver {
     /// Explicit incremental transfer of authorized media via the ordinary
     /// upstream downloader. No signed URL rewriting or denial fallback.
     pub fn stream_authorized_audio(&self, id: &str) -> Result<PipeAudio> {
-        if id.len() != 11
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(ProviderError::InvalidInput);
-        }
         let value = match std::env::var("VELOCE_PIPE_KIB") {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,
@@ -415,6 +418,17 @@ impl YtDlpCliResolver {
         };
         let capacity =
             pipe_buffer::capacity(value.as_deref()).ok_or(ProviderError::InvalidBufferCapacity)?;
+        self.stream_with_capacity(id, capacity)
+    }
+
+    fn stream_with_capacity(&self, id: &str, capacity: usize) -> Result<PipeAudio> {
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ProviderError::InvalidInput);
+        }
         let flight = SINGLE_FLIGHT
             .lock()
             .map_err(|_| ProviderError::ResolverProcessControl)?;
@@ -505,6 +519,8 @@ impl YtDlpCliResolver {
             reader,
             stderr: err_rx,
             workers: [Some(stdout_worker), Some(stderr_worker)],
+            observed_duration: None,
+            observed_peak: None,
             _flight: flight,
         })
     }
@@ -517,8 +533,16 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         ProviderError::BotVerificationRequired
     } else if reason.contains("429") {
         ProviderError::RateLimited
-    } else if reason.contains("403") {
+    } else if reason.contains("403") || reason.contains("forbidden") {
         ProviderError::HttpForbidden
+    } else if reason.contains("401") || reason.contains("unauthorized") {
+        ProviderError::HttpUnauthorized
+    } else if reason.contains("sign in") || reason.contains("login required") {
+        ProviderError::LoginRequired
+    } else if reason.contains("age-restricted") || reason.contains("age verification") {
+        ProviderError::AgeVerificationRequired
+    } else if reason.contains("rate limit") {
+        ProviderError::RateLimited
     } else if reason.contains("requested format is not available") {
         ProviderError::NoDirectAudio
     } else if reason.contains("timed out") || reason.contains("timeout") {
@@ -534,7 +558,6 @@ fn child_error(stderr: &[u8]) -> ProviderError {
         || reason.contains("connection aborted")
         || reason.contains("remote end closed")
         || reason.contains("connection was forcibly closed")
-        || reason.contains("broken pipe")
     {
         ProviderError::ResolverConnectionLost
     } else {

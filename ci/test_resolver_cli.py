@@ -325,6 +325,42 @@ def main():
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+        # Production pipe retries remain disabled. The separate recovery
+        # experiment restarts only a transient failed job, verifies the prefix,
+        # and never releases replayed bytes or retries an access denial.
+        for track, expected_attempts, reason in [
+            ("LLLLLLLLLLL", 2, None),
+            ("MMMMMMMMMMM", 2, "ReplayPrefixMismatch"),
+            ("NNNNNNNNNNN", 1, "HttpForbidden"),
+            ("OOOOOOOOOOO", 2, "ReplayPrefixIncomplete"),
+            ("PPPPPPPPPPP", 2, "ResolverConnectionLost"),
+        ]:
+            recovery_gate = root / "recovery.gate"
+            recovery_gate.touch()
+            marker = recovery_gate.with_suffix(".attempt")
+            marker.unlink(missing_ok=True)
+            recovered = subprocess.run(
+                [binary, "yt-recover-bench-headless", track],
+                env=dict(bench_env, VELOCE_TEST_PIPE_GATE=str(recovery_gate)),
+                capture_output=True, text=True, timeout=25)
+            assert int(marker.read_text()) == expected_attempts, recovered
+            report = json.loads(next(line.split("=", 1)[1] for line in recovered.stdout.splitlines()
+                                     if line.startswith("bench_recovery=")))
+            assert report["attempts"] == expected_attempts, recovered
+            if reason is None:
+                assert recovered.returncode == 0 and "youtube_full_track=pass" in recovered.stdout, recovered
+                assert report["verified_prefix"] and report["success"], report
+                assert report["published_bytes"] == media.stat().st_size, report
+                assert report["replayed_prefix_bytes"] == media.stat().st_size // 2, report
+                actual = json.loads(next(line.split("=", 1)[1] for line in recovered.stdout.splitlines()
+                                         if line.startswith("bench_playback=")))
+                assert abs(actual["decoded_seconds"] - duration) < 0.01, actual
+            else:
+                assert recovered.returncode != 0 and reason in recovered.stderr, recovered
+                assert not report["success"] and "youtube_full_track=pass" not in recovered.stdout, recovered
+                assert "private-fixture" not in recovered.stderr
+                assert report["published_bytes"] == media.stat().st_size // 2, report
+        print("prefix_recovery_fixture=PASS exact_prefix=pass mismatch=pass denial=pass short_replay=pass retry_bound=pass")
         print("session_fixture=PASS sequential=pass pause=pass resume=pass skip=pass quit=pass startup_cancel=pass")
         print("buffer_matrix_fixture=PASS bounds=pass byte_counts=pass invalid_budget=pass")
         print("realtime_benchmark_fixture=PASS paced=pass sampling=pass timing=pass partial_failure=pass")

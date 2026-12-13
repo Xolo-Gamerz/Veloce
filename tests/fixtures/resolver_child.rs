@@ -43,6 +43,34 @@ fn main() {
         }
         let mut out = std::io::stdout().lock();
         let split = bytes.len() / 2;
+        if matches!(id, "LLLLLLLLLLL" | "MMMMMMMMMMM" | "NNNNNNNNNNN" | "OOOOOOOOOOO" | "PPPPPPPPPPP") {
+            let marker = gate.with_extension("attempt");
+            let count: u32 = std::fs::read_to_string(&marker).ok()
+                .and_then(|s| s.parse().ok()).unwrap_or(0) + 1;
+            std::fs::write(marker, count.to_string()).unwrap();
+            if count == 1 || id == "PPPPPPPPPPP" {
+                out.write_all(&bytes[..split]).unwrap();
+                out.flush().unwrap();
+                if id == "NNNNNNNNNNN" {
+                    eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
+                } else {
+                    eprintln!("ERROR: Connection reset by peer private-fixture");
+                }
+                std::process::exit(1);
+            }
+            if id == "MMMMMMMMMMM" {
+                let mut changed = bytes.clone();
+                changed[0] ^= 1;
+                // Do not panic on intentional cancellation after mismatch.
+                let _ = out.write_all(&changed);
+            } else if id == "OOOOOOOOOOO" {
+                out.write_all(&bytes[..split / 2]).unwrap();
+            } else {
+                out.write_all(&bytes).unwrap();
+            }
+            let _ = out.flush();
+            return;
+        }
         out.write_all(&bytes[..split]).unwrap();
         out.flush().unwrap();
         let start = Instant::now();

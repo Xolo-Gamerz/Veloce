@@ -75,6 +75,10 @@ impl PipeAudioReader {
         }
     }
 
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.shared.state.lock().unwrap().cancelled
+    }
+
     pub fn producer_eof(&self) -> bool {
         self.shared.state.lock().unwrap().eof_at.is_some()
     }
