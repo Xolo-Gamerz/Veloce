@@ -218,10 +218,10 @@ pub fn search(query: &str) -> Result<Vec<Song>> {
             .map_err(|_| ProviderError::Network)?;
         let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
             client
-                    .query()
-                    .unauthenticated()
-                    .music_search_tracks(query)
-                    .await
+                .query()
+                .unauthenticated()
+                .music_search_tracks(query)
+                .await
         })
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?
