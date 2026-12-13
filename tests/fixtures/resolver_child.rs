@@ -4,6 +4,29 @@ fn main() {
     assert!(args.iter().any(|arg| arg == "--ignore-config"));
     assert!(args.iter().any(|arg| arg == "--no-plugin-dirs"));
     assert!(args.iter().any(|arg| arg == "--no-js-runtimes"));
+    if let Some(query) = args.last().and_then(|s| s.strip_prefix("ytsearch20:")) {
+        assert!(args.iter().any(|arg| arg == "--flat-playlist"));
+        assert!(args.iter().any(|arg| arg == "--simulate"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--playlist-end" && pair[1] == "20"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--print" && pair[1] == "%(id,title,channel,uploader)j"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--extractor-retries" && pair[1] == "0"));
+        assert!(!args.iter().any(|arg| arg == "-o" || arg == "--no-simulate" || arg == "-f"));
+        match query {
+            "deny" => {
+                eprintln!("ERROR: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture");
+                std::process::exit(1);
+            }
+            "malformed" => println!("not-json"),
+            "empty" => {}
+            "fixture music" => {
+                println!(r#"{{"id":"AAAAAAAAAAA","title":"Fixture music","channel":"Fixture artist"}}"#);
+                println!(r#"{{"id":"AAAAAAAAAAA","title":"Duplicate"}}"#);
+                println!(r#"{{"id":"BBBBBBBBBBB","title":"Second track","uploader":"Second artist","url":"https://private.invalid/?sig=private-fixture"}}"#);
+            }
+            _ => panic!("unexpected query"),
+        }
+        return;
+    }
     let pipe = args.windows(2).any(|pair| pair[0] == "-o" && pair[1] == "-");
     assert!(args.windows(2).any(|pair| pair[0] == "-f" &&
         pair[1] == if pipe { "140[protocol=https]" } else { "140" }));

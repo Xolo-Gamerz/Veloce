@@ -49,6 +49,28 @@ def main():
     run("DDDDDDDDDDD", 1, "ResolverOutputTooLarge")
     run("not-an-id", 1, "InvalidInput")
     run("AAAAAAAAAAA", 1, "ResolverMissing", helper.with_name("missing-resolver.exe"))
+    for query, code, expected in [
+        ("fixture music", 0, "AAAAAAAAAAA | Fixture music | Fixture artist"),
+        ("empty", 0, ""),
+        ("deny", 1, "HttpForbidden"),
+        ("malformed", 1, "InvalidResponse"),
+    ]:
+        search = subprocess.run([binary, "yt-external-search", query], env=env,
+                                capture_output=True, text=True, timeout=10)
+        assert search.returncode == code, search
+        assert expected in search.stdout + search.stderr, search
+        assert "private-fixture" not in search.stdout + search.stderr
+        assert "https://" not in search.stdout + search.stderr
+        if query == "fixture music":
+            assert search.stdout.splitlines() == [
+                "AAAAAAAAAAA | Fixture music | Fixture artist",
+                "BBBBBBBBBBB | Second track | Second artist",
+            ], search
+        elif query == "empty":
+            assert not search.stdout.strip()
+        else:
+            assert not search.stdout.strip()
+    print("external_search_fixture=PASS metadata_only=pass dedup=pass denial=pass malformed=pass empty=pass redaction=pass")
     # Exercise the real Rust AAC decoder with a staged file from a fake child.
     aac = Path("tests/fixtures/tone.m4a").resolve()
     baseline = subprocess.run([binary, "profile", aac], capture_output=True,

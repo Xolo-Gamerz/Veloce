@@ -4,9 +4,7 @@ use crate::session::{GuiPlayback, PlaybackCommand, PlaybackPhase, PlaybackSnapsh
 use eframe::egui::{self, Color32, Frame, RichText, Ui};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-#[cfg(feature = "lean-provider")]
-use veloce::providers::MusicProvider;
-use veloce::providers::Track;
+use veloce::providers::{MusicProvider, ProviderError, Track};
 
 const BACK: Color32 = Color32::from_rgb(15, 16, 22);
 const PANEL: Color32 = Color32::from_rgb(23, 25, 34);
@@ -116,7 +114,7 @@ impl Desktop {
     }
 
     fn play(&mut self) {
-        if self.busy() || self.queue.is_empty() {
+        if self.busy() || self.search.is_some() || self.queue.is_empty() {
             return;
         }
         self.selected = self.selected.min(self.queue.len() - 1);
@@ -186,16 +184,15 @@ impl Desktop {
         self.results.clear();
         self.search_status = "Searching...".to_owned();
         std::thread::spawn(move || {
-            #[cfg(feature = "lean-provider")]
-            let result = veloce::providers::youtube::LeanProvider::new()
-                .and_then(|mut provider| provider.search(&query))
-                .map(|tracks| tracks.into_iter().take(20).collect())
-                .map_err(|error| format!("Search unavailable: {error:?}"));
-            #[cfg(not(feature = "lean-provider"))]
-            let result = {
-                let _ = query;
-                Err("Search is disabled in this build".to_owned())
-            };
+            let result = veloce::providers::external::YtDlpCliResolver::from_env()
+                .search(&query)
+                .map_err(|error| match error {
+                    ProviderError::ResolverMissing => "Search unavailable: yt-dlp.exe not found".to_owned(),
+                    ProviderError::HttpForbidden | ProviderError::HttpUnauthorized
+                    | ProviderError::BotVerificationRequired | ProviderError::LoginRequired
+                    | ProviderError::RateLimited => format!("Search rejected by provider ({error:?})"),
+                    _ => format!("Search unavailable: {error:?}"),
+                });
             let _ = tx.send(result);
         });
     }
@@ -278,6 +275,7 @@ impl Desktop {
             .inner_margin(16)
             .show(ui, |ui| {
                 ui.label(RichText::new("Find music").size(18.0).strong());
+            ui.label(RichText::new("YouTube search · metadata only").small().color(MUTED));
                 ui.horizontal(|ui| {
                     let search = ui.add_enabled(
                         !self.busy() && self.search.is_none(),
@@ -467,7 +465,7 @@ impl Desktop {
                 };
                 if ui
                     .add_enabled(
-                        busy || !self.queue.is_empty(),
+                        busy || (self.search.is_none() && !self.queue.is_empty()),
                         egui::Button::new(label).fill(ACCENT),
                     )
                     .clicked()

@@ -1,6 +1,6 @@
 //! Experimental, user-installed resolver for media the user is authorized to stream.
 //! No vendored runtime, browser, credential extraction or custom access verification.
-use super::{ProviderError, Result, StreamResolver, StreamTicket};
+use super::{MusicProvider, ProviderError, Result, StreamResolver, StreamTicket, Track};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -61,6 +61,84 @@ impl YtDlpCliResolver {
             last_duration_secs: None,
         }
     }
+}
+
+// Ordinary metadata-only public search, selected upfront rather than a
+// fallback from any failed private endpoint or access denial. No media download.
+impl MusicProvider for YtDlpCliResolver {
+    fn search(&mut self, query: &str) -> Result<Vec<Track>> {
+        let query = query.trim();
+        if query.is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
+            return Err(ProviderError::InvalidInput);
+        }
+        self.last_peak_commit = None;
+        let mut command = Command::new(&self.program);
+        command.args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-remote-components",
+            "--no-cache-dir",
+            "--no-progress",
+            "--flat-playlist",
+            "--simulate",
+            "--retries",
+            "0",
+            "--extractor-retries",
+            "0",
+            "--socket-timeout",
+            "15",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ]);
+        command.arg(&self.quickjs);
+        command.args([
+            "--playlist-end",
+            "20",
+            "--print",
+            "%(id,title,channel,uploader)j",
+            "--",
+        ]);
+        command.arg(format!("ytsearch20:{query}"));
+        let output = execute(command, TIMEOUT)?;
+        let tracks = parse_catalog_lines(&output.stdout)?;
+        self.last_peak_commit = Some(output.peak_commit);
+        Ok(tracks)
+    }
+}
+
+fn parse_catalog_lines(bytes: &[u8]) -> Result<Vec<Track>> {
+    let text = std::str::from_utf8(bytes).map_err(|_| ProviderError::InvalidResponse)?;
+    let mut tracks: Vec<Track> = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let value: Value = serde_json::from_str(line).map_err(|_| ProviderError::InvalidResponse)?;
+        if !value.is_object() {
+            return Err(ProviderError::InvalidResponse);
+        }
+        let id = value["id"].as_str().unwrap_or_default();
+        if id.len() != 11
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || tracks.iter().any(|track| track.id == id)
+        {
+            continue;
+        }
+        let clean = |key: &str| {
+            value[key].as_str().filter(|s| *s != "NA").unwrap_or_default()
+                .chars().filter(|c| !c.is_control()).take(160).collect::<String>()
+        };
+        let title = clean("title");
+        if title.trim().is_empty() {
+            continue;
+        }
+        let mut artist = clean("channel");
+        if artist.trim().is_empty() {
+            artist = clean("uploader");
+        }
+        tracks.push(Track { id: id.to_owned(), title, artist });
+        if tracks.len() == 20 {
+            break;
+        }
+    }
+    Ok(tracks)
 }
 
 /// A single authorized downloaded recording, deleted on ordinary return/error.
@@ -847,6 +925,28 @@ mod tests {
         json!({"url":"https://r1.googlevideo.com/media?expire=4102444800",
             "format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2",
             "vcodec":"none","http_headers":{"User-Agent":"fixture"},"duration":120.0})
+    }
+
+    #[test]
+    fn external_search_bounds_and_filters_metadata() {
+        let mut rows = vec![
+            json!({"id":"AAAAAAAAAAA","title":"Title","channel":null,"uploader":"Artist","url":"https://private.invalid/?sig=secret"}),
+            json!({"id":"AAAAAAAAAAA","title":"Duplicate"}),
+            json!({"id":"bad","title":"Invalid"}),
+            json!({"id":"BBBBBBBBBBB","title":null}),
+        ];
+        for i in 0..30 {
+            rows.push(json!({"id":format!("{i:011}"),"title":"x".repeat(300),"channel":"Channel"}));
+        }
+        let raw = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let tracks = parse_catalog_lines(raw.as_bytes()).unwrap();
+        assert_eq!(tracks.len(), 20);
+        assert_eq!(tracks[0].title, "Title");
+        assert_eq!(tracks[0].artist, "Artist");
+        assert_eq!(tracks[1].title.len(), 160);
+        assert!(!format!("{tracks:?}").contains("secret"));
+        assert!(parse_catalog_lines(b"bad JSON").is_err());
+        assert!(parse_catalog_lines(b"").unwrap().is_empty());
     }
 
     #[test]
