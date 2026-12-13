@@ -103,8 +103,12 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(windows)]
-    if let Some(mode @ ("catalog-worker" | "catalog-worker-fixture" | "songs-search" | "songs-search-fixture")) =
-        command.as_deref().and_then(OsStr::to_str)
+    if let Some(
+        mode @ ("catalog-worker"
+        | "catalog-worker-fixture"
+        | "songs-search"
+        | "songs-search-fixture"),
+    ) = command.as_deref().and_then(OsStr::to_str)
     {
         let query = args.next().ok_or("missing query")?;
         let query = query.to_str().ok_or("invalid query")?;
@@ -118,13 +122,26 @@ fn run() -> Result<()> {
             } else {
                 veloce::providers::catalog::search(query)
             };
-            let peak = windows::snapshot().ok().and_then(|s| s["peak_working_set_bytes"].as_u64());
-            println!("{}", veloce::providers::catalog::encode(result, peak, started.elapsed().as_millis()));
+            let peak = windows::snapshot()
+                .ok()
+                .and_then(|s| s["peak_working_set_bytes"].as_u64());
+            println!(
+                "{}",
+                veloce::providers::catalog::encode(result, peak, started.elapsed().as_millis())
+            );
         } else {
-            let report = veloce::providers::external::search_music(query, mode == "songs-search-fixture")?;
+            let report =
+                veloce::providers::external::search_music(query, mode == "songs-search-fixture")?;
             for song in report.songs {
-                println!("{} | {} | {} | {} | {}s | cover={}", song.id, song.title, song.artist,
-                    song.album.as_deref().unwrap_or("-"), song.duration_ms.unwrap_or(0) / 1000, song.artwork.is_some());
+                println!(
+                    "{} | {} | {} | {} | {}s | cover={}",
+                    song.id,
+                    song.title,
+                    song.artist,
+                    song.album.as_deref().unwrap_or("-"),
+                    song.duration_ms.unwrap_or(0) / 1000,
+                    song.artwork.is_some()
+                );
             }
         }
         return Ok(());

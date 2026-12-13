@@ -63,10 +63,7 @@ fn fetch(id: &str) -> Option<ColorImage> {
         .timeout(Duration::from_secs(6))
         .build()
         .ok()?;
-    let response = client
-        .get(url)
-        .send()
-        .ok()?;
+    let response = client.get(url).send().ok()?;
     if !response.status().is_success()
         || response
             .content_length()
@@ -91,7 +88,9 @@ impl ArtworkCache {
     }
 
     fn request(&mut self, id: &str) {
-        if self.wanted.len() < MAX_CACHE && valid_key(id) && !self.wanted.iter().any(|key| key == id)
+        if self.wanted.len() < MAX_CACHE
+            && valid_key(id)
+            && !self.wanted.iter().any(|key| key == id)
         {
             self.wanted.push(id.to_owned());
         }

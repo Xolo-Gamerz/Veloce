@@ -130,7 +130,9 @@ fn clipped(ui: &mut Ui, text: &str, size: f32, color: Color32, strong: bool) {
 }
 
 fn cover_key(item: &Queued) -> Option<String> {
-    item.artwork.clone().or_else(|| cover_id(&item.entry).map(str::to_owned))
+    item.artwork
+        .clone()
+        .or_else(|| cover_id(&item.entry).map(str::to_owned))
 }
 
 fn cover_id(entry: &Entry) -> Option<&str> {
@@ -378,21 +380,24 @@ impl Desktop {
         self.results.clear();
         self.search_status = "Searching...".to_owned();
         std::thread::spawn(move || {
-            let result = veloce::providers::external::search_music(&query, false).map(|report| report.songs);
+            let result =
+                veloce::providers::external::search_music(&query, false).map(|report| report.songs);
             let result = result.map_err(|error| match error {
-                    ProviderError::UnsupportedCatalogVersion => "This build does not include the music catalog.".to_owned(),
-                    ProviderError::ResolverMissing => {
-                        "Search unavailable: yt-dlp.exe not found".to_owned()
-                    }
-                    ProviderError::HttpForbidden
-                    | ProviderError::HttpUnauthorized
-                    | ProviderError::BotVerificationRequired
-                    | ProviderError::LoginRequired
-                    | ProviderError::RateLimited => {
-                        format!("Search rejected by provider ({error:?})")
-                    }
-                    _ => format!("Search unavailable: {error:?}"),
-                });
+                ProviderError::UnsupportedCatalogVersion => {
+                    "This build does not include the music catalog.".to_owned()
+                }
+                ProviderError::ResolverMissing => {
+                    "Search unavailable: yt-dlp.exe not found".to_owned()
+                }
+                ProviderError::HttpForbidden
+                | ProviderError::HttpUnauthorized
+                | ProviderError::BotVerificationRequired
+                | ProviderError::LoginRequired
+                | ProviderError::RateLimited => {
+                    format!("Search rejected by provider ({error:?})")
+                }
+                _ => format!("Search unavailable: {error:?}"),
+            });
             let _ = tx.send(result);
         });
     }
@@ -416,7 +421,8 @@ impl Desktop {
         // Each pane owns a disjoint clipping rectangle.
         let bounds = ui.available_rect_before_wrap();
         let panes = ShellRects::new(bounds);
-        self.artwork.begin_frame(self.queue.get(self.selected).and_then(cover_key).as_deref());
+        self.artwork
+            .begin_frame(self.queue.get(self.selected).and_then(cover_key).as_deref());
         ui.painter().rect_filled(bounds, 0, BACK);
         pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| {
             self.navigation(ui)
@@ -536,7 +542,11 @@ impl Desktop {
                 });
             });
         ui.add_space(10.0);
-        ui.label(RichText::new("Songs · YouTube Music catalog").size(11.0).color(MUTED));
+        ui.label(
+            RichText::new("Songs · YouTube Music catalog")
+                .size(11.0)
+                .color(MUTED),
+        );
         ui.add_space(12.0);
         if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
             Frame::new()
@@ -598,7 +608,11 @@ impl Desktop {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            self.artwork.cover(ui, Some(track.artwork.as_deref().unwrap_or(&track.id)), 48.0);
+                            self.artwork.cover(
+                                ui,
+                                Some(track.artwork.as_deref().unwrap_or(&track.id)),
+                                48.0,
+                            );
                             let width = (ui.available_width() - 88.0).max(36.0);
                             ui.allocate_ui_with_layout(
                                 vec2(width, 48.0),
@@ -944,7 +958,8 @@ impl Desktop {
             .snapshot
             .as_ref()
             .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
-        let duration = duration.or_else(|| self.queue.get(self.selected).and_then(|q| q.duration_ms));
+        let duration =
+            duration.or_else(|| self.queue.get(self.selected).and_then(|q| q.duration_ms));
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);

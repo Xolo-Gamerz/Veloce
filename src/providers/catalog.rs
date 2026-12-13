@@ -16,11 +16,20 @@ pub struct Song {
 }
 
 fn text(value: &str) -> String {
-    value.chars().filter(|c| !c.is_control()).take(160).collect::<String>().trim().to_owned()
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn valid_query(query: &str) -> bool {
@@ -32,9 +41,22 @@ pub fn artwork_url(value: &str) -> Option<String> {
         return None;
     }
     let url = reqwest::Url::parse(value).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
-        || url.port().is_some() || url.fragment().is_some()
-        || !matches!(url.host_str(), Some("lh3.googleusercontent.com" | "lh4.googleusercontent.com" | "lh5.googleusercontent.com" | "lh6.googleusercontent.com" | "i.ytimg.com")) {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+        || !matches!(
+            url.host_str(),
+            Some(
+                "lh3.googleusercontent.com"
+                    | "lh4.googleusercontent.com"
+                    | "lh5.googleusercontent.com"
+                    | "lh6.googleusercontent.com"
+                    | "i.ytimg.com"
+            )
+        )
+    {
         return None;
     }
     Some(url.to_string())
@@ -45,15 +67,21 @@ fn parse_song(row: &Value) -> Option<Song> {
         return None;
     }
     let id = row["id"].as_str()?;
-    if !valid_id(id) { return None; }
+    if !valid_id(id) {
+        return None;
+    }
     let title = text(row["title"].as_str()?);
-    if title.is_empty() { return None; }
+    if title.is_empty() {
+        return None;
+    }
     Some(Song {
         id: id.to_owned(),
         title,
         artist: text(row["artist"].as_str().unwrap_or_default()),
         album: row["album"].as_str().map(text).filter(|s| !s.is_empty()),
-        duration_ms: row["duration_ms"].as_u64().filter(|n| *n > 0 && *n <= 86_400_000),
+        duration_ms: row["duration_ms"]
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= 86_400_000),
         artwork: row["artwork"].as_str().and_then(artwork_url),
     })
 }
@@ -86,9 +114,13 @@ pub struct CatalogReport {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
-    if bytes.len() > MAX_WIRE_BYTES { return Err(ProviderError::ResolverOutputTooLarge); }
+    if bytes.len() > MAX_WIRE_BYTES {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
-    if value["version"].as_u64() != Some(1) { return Err(ProviderError::UnsupportedCatalogVersion); }
+    if value["version"].as_u64() != Some(1) {
+        return Err(ProviderError::UnsupportedCatalogVersion);
+    }
     if let Some(error) = value["error"].as_str() {
         return Err(match error {
             "HttpForbidden" => ProviderError::HttpForbidden,
@@ -103,12 +135,18 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
             _ => ProviderError::InvalidResponse,
         });
     }
-    let rows = value["songs"].as_array().ok_or(ProviderError::InvalidResponse)?;
-    if rows.len() > MAX_SONGS { return Err(ProviderError::ResolverOutputTooLarge); }
+    let rows = value["songs"]
+        .as_array()
+        .ok_or(ProviderError::InvalidResponse)?;
+    if rows.len() > MAX_SONGS {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
     let mut songs = Vec::<Song>::new();
     for row in rows {
         let song = parse_song(row).ok_or(ProviderError::InvalidResponse)?;
-        if !songs.iter().any(|s| s.id == song.id) { songs.push(song); }
+        if !songs.iter().any(|s| s.id == song.id) {
+            songs.push(song);
+        }
     }
     Ok(CatalogReport {
         songs,
@@ -121,22 +159,42 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
 fn project(items: impl IntoIterator<Item = rustypipe::model::TrackItem>) -> Vec<Song> {
     let mut songs = Vec::<Song>::new();
     for t in items {
-        if !t.track_type.is_track() || !valid_id(&t.id) || songs.iter().any(|s| s.id == t.id) { continue; }
+        if !t.track_type.is_track() || !valid_id(&t.id) || songs.iter().any(|s| s.id == t.id) {
+            continue;
+        }
         let title = text(&t.name);
-        if title.is_empty() { continue; }
-        let artist = text(&t.artists.iter().take(8).map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "));
-        let artwork = t.cover.iter().filter(|c| c.width <= 1024 && c.height <= 1024)
+        if title.is_empty() {
+            continue;
+        }
+        let artist = text(
+            &t.artists
+                .iter()
+                .take(8)
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let artwork = t
+            .cover
+            .iter()
+            .filter(|c| c.width <= 1024 && c.height <= 1024)
             .filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256), url)))
-            .min_by_key(|(distance, _)| *distance).map(|(_, url)| url);
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, url)| url);
         songs.push(Song {
             id: t.id,
             title,
             artist,
             album: t.album.map(|a| text(&a.name)).filter(|s| !s.is_empty()),
-            duration_ms: t.duration.map(|s| u64::from(s) * 1000).filter(|ms| *ms > 0 && *ms <= 86_400_000),
+            duration_ms: t
+                .duration
+                .map(|s| u64::from(s) * 1000)
+                .filter(|ms| *ms > 0 && *ms <= 86_400_000),
             artwork,
         });
-        if songs.len() == MAX_SONGS { break; }
+        if songs.len() == MAX_SONGS {
+            break;
+        }
     }
     songs
 }
@@ -144,21 +202,37 @@ fn project(items: impl IntoIterator<Item = rustypipe::model::TrackItem>) -> Vec<
 #[cfg(feature = "catalog")]
 pub fn search(query: &str) -> Result<Vec<Song>> {
     use rustypipe::{client::RustyPipe, error::Error};
-    if !valid_query(query) { return Err(ProviderError::InvalidInput); }
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| ProviderError::Network)?;
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| ProviderError::Network)?;
     runtime.block_on(async {
-        let client = RustyPipe::builder().build().map_err(|_| ProviderError::Network)?;
+        let client = RustyPipe::builder()
+            .no_storage()
+            .no_reporter()
+            .n_http_retries(1)
+            .build()
+            .map_err(|_| ProviderError::Network)?;
         let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
-            client.query().music_search_tracks(query).await
-        }).await.map_err(|_| ProviderError::ResolverTimeout)?
-            .map_err(|error| match error {
-                Error::HttpStatus(401, _) => ProviderError::HttpUnauthorized,
-                Error::HttpStatus(403, _) => ProviderError::HttpForbidden,
-                Error::HttpStatus(429, _) => ProviderError::RateLimited,
-                Error::Http(_) => ProviderError::Network,
-                Error::Auth(_) => ProviderError::LoginRequired,
-                _ => ProviderError::InvalidResponse,
-            })?;
+            client
+                    .query()
+                    .unauthenticated()
+                    .music_search_tracks(query)
+                    .await
+        })
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(|error| match error {
+            Error::HttpStatus(401, _) => ProviderError::HttpUnauthorized,
+            Error::HttpStatus(403, _) => ProviderError::HttpForbidden,
+            Error::HttpStatus(429, _) => ProviderError::RateLimited,
+            Error::Http(_) => ProviderError::Network,
+            Error::Auth(_) => ProviderError::LoginRequired,
+            _ => ProviderError::InvalidResponse,
+        })?;
         Ok(project(result.items.items))
     })
 }
@@ -172,7 +246,12 @@ pub fn search(_query: &str) -> Result<Vec<Song>> {
 #[cfg(feature = "catalog")]
 pub fn fixture() -> Result<Vec<Song>> {
     let mut rows = Vec::new();
-    for (id, kind) in [("AAAAAAAAAAA", "track"), ("BBBBBBBBBBB", "video"), ("CCCCCCCCCCC", "episode"), ("AAAAAAAAAAA", "track")] {
+    for (id, kind) in [
+        ("AAAAAAAAAAA", "track"),
+        ("BBBBBBBBBBB", "video"),
+        ("CCCCCCCCCCC", "episode"),
+        ("AAAAAAAAAAA", "track"),
+    ] {
         let row = json!({
             "id":id,"name":"Fixture song","duration":180,
             "cover":[{"url":"https://lh3.googleusercontent.com/fixture=w256-h256","width":256,"height":256}],
@@ -201,7 +280,10 @@ mod tests {
         assert!(artwork_url("https://lh3.googleusercontent.com.evil.test/x").is_none());
         assert!(artwork_url("https://lh3.googleusercontent.com@evil.test/x").is_none());
         assert!(artwork_url("http://lh3.googleusercontent.com/x").is_none());
-        assert_eq!(decode(encode(Err(ProviderError::HttpForbidden), None, 0).as_bytes()).unwrap_err(), ProviderError::HttpForbidden);
+        assert_eq!(
+            decode(encode(Err(ProviderError::HttpForbidden), None, 0).as_bytes()).unwrap_err(),
+            ProviderError::HttpForbidden
+        );
     }
 
     #[cfg(feature = "catalog")]
