@@ -367,14 +367,14 @@ impl Desktop {
             });
             ui.separator();
         }
-        if let Some(track) = add {
-            if let Ok(id) = crate::youtube_input::video_id(&track.id) {
-                self.add(Queued {
-                    entry: Entry::External(id),
-                    title: track.title,
-                    subtitle: track.artist,
-                });
-            }
+        if let Some(track) = add
+            && let Ok(id) = crate::youtube_input::video_id(&track.id)
+        {
+            self.add(Queued {
+                entry: Entry::External(id),
+                title: track.title,
+                subtitle: track.artist,
+            });
         }
     }
 
