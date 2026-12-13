@@ -65,6 +65,15 @@ pub(super) fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>> {
 }
 
 pub(super) fn find_client_version(page: &str) -> Option<String> {
+    // Prefer the structured configuration when the page exposes it.
+    if let Some((_, tail)) = page.split_once("\"INNERTUBE_CONTEXT\"")
+        && let Some(tail) = tail.trim_start().strip_prefix(':')
+        && let Some(Ok(context)) = serde_json::Deserializer::from_str(tail.trim_start()).into_iter::<serde_json::Value>().next()
+        && context.pointer("/client/clientName").and_then(serde_json::Value::as_str) == Some("WEB_REMIX")
+        && let Some(version) = context.pointer("/client/clientVersion").and_then(serde_json::Value::as_str).filter(|version| valid_version(version))
+    {
+        return Some(version.to_owned());
+    }
     [
         "\"INNERTUBE_CONTEXT_CLIENT_VERSION\"",
         "\"INNERTUBE_CLIENT_VERSION\"",

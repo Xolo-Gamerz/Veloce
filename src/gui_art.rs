@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 use std::sync::mpsc;
 use std::time::Duration;
 
-const MAX_CACHE: usize = 12;
+const MAX_CACHE: usize = 32;
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_DIMENSION: u32 = 1024;
 const TEXTURE_EDGE: u32 = 256;
@@ -16,6 +16,7 @@ type ArtResult = (String, Option<ColorImage>);
 pub struct ArtworkCache {
     cached: VecDeque<(String, Option<TextureHandle>)>,
     pending: Option<mpsc::Receiver<ArtResult>>,
+    wanted: Vec<String>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -76,7 +77,20 @@ fn fetch(id: &str) -> Option<ColorImage> {
 }
 
 impl ArtworkCache {
-    pub fn poll(&mut self, ctx: &egui::Context, wanted: &[String]) {
+    pub fn begin_frame(&mut self, selected: Option<&str>) {
+        self.wanted.clear();
+        if let Some(id) = selected {
+            self.request(id);
+        }
+    }
+
+    fn request(&mut self, id: &str) {
+        if self.wanted.len() < MAX_CACHE && valid_id(id) && !self.wanted.iter().any(|key| key == id) {
+            self.wanted.push(id.to_owned());
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok((id, image)) => {
@@ -88,7 +102,7 @@ impl ArtworkCache {
                         let victim = self
                             .cached
                             .iter()
-                            .position(|(id, _)| !wanted.contains(id))
+                            .position(|(id, _)| !self.wanted.contains(id))
                             .unwrap_or(0);
                         self.cached.remove(victim);
                     }
@@ -99,7 +113,7 @@ impl ArtworkCache {
                 Err(mpsc::TryRecvError::Empty) => return,
             }
         }
-        if let Some(id) = wanted
+        if let Some(id) = self.wanted
             .iter()
             .find(|id| valid_id(id) && !self.cached.iter().any(|(key, _)| key == *id))
         {
@@ -115,8 +129,14 @@ impl ArtworkCache {
         }
     }
 
-    pub fn cover(&self, ui: &mut Ui, id: Option<&str>, size: f32) {
+    pub fn cover(&mut self, ui: &mut Ui, id: Option<&str>, size: f32) {
         let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        if let Some(id) = id {
+            self.request(id);
+        }
         let painter = ui.painter();
         if let Some(texture) = id
             .and_then(|id| self.cached.iter().find(|(key, _)| key == id))
@@ -146,6 +166,21 @@ impl ArtworkCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_requests_are_bounded_deduplicated_and_reset() {
+        let mut cache = ArtworkCache::default();
+        cache.begin_frame(Some("AAAAAAAAAAA"));
+        cache.request("AAAAAAAAAAA");
+        for i in 0..40 {
+            cache.request(&format!("{i:011}"));
+        }
+        assert_eq!(cache.wanted.len(), MAX_CACHE);
+        assert_eq!(cache.wanted[0], "AAAAAAAAAAA");
+        cache.begin_frame(Some("BBBBBBBBBBB"));
+        cache.request("CCCCCCCCCCC");
+        assert_eq!(cache.wanted, ["BBBBBBBBBBB", "CCCCCCCCCCC"]);
+    }
 
     #[test]
     fn rejects_untrusted_ids_and_oversized_images() {

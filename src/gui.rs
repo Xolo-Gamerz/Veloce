@@ -22,6 +22,12 @@ enum Page {
     Sources,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogMode {
+    Songs,
+    Videos,
+}
+
 #[derive(Clone, Copy)]
 enum Glyph {
     Play,
@@ -171,6 +177,7 @@ impl From<Entry> for Queued {
 struct Desktop {
     queue: Vec<Queued>,
     page: Page,
+    catalog_mode: CatalogMode,
     artwork: art::ArtworkCache,
     selected: usize,
     repeat: bool,
@@ -192,6 +199,7 @@ impl Desktop {
         Self {
             queue: entries.into_iter().map(Queued::from).collect(),
             page: Page::Discover,
+            catalog_mode: CatalogMode::Songs,
             artwork: art::ArtworkCache::default(),
             selected: 0,
             repeat: true,
@@ -355,18 +363,7 @@ impl Desktop {
         if self.smoke.is_some() {
             return;
         }
-        let mut wanted = Vec::new();
-        if let Some(id) = self
-            .queue
-            .get(self.selected)
-            .and_then(|q| cover_id(&q.entry))
-        {
-            wanted.push(id.to_owned());
-        }
-        if self.page == Page::Discover {
-            wanted.extend(self.results.iter().take(6).map(|track| track.id.clone()));
-        }
-        self.artwork.poll(ctx, &wanted);
+        self.artwork.poll(ctx);
     }
 
     fn start_search(&mut self) {
@@ -378,10 +375,24 @@ impl Desktop {
         self.search = Some(rx);
         self.results.clear();
         self.search_status = "Searching...".to_owned();
+        let mode = self.catalog_mode;
         std::thread::spawn(move || {
-            let result = veloce::providers::external::YtDlpCliResolver::from_env()
-                .search(&query)
-                .map_err(|error| match error {
+            let result = match mode {
+                CatalogMode::Songs => {
+                    #[cfg(feature = "lean-provider")]
+                    {
+                        veloce::providers::youtube::LeanProvider::new()
+                            .and_then(|mut provider| provider.search_songs(&query))
+                    }
+                    #[cfg(not(feature = "lean-provider"))]
+                    {
+                        Err(ProviderError::InvalidInput)
+                    }
+                }
+                CatalogMode::Videos => veloce::providers::external::YtDlpCliResolver::from_env().search(&query),
+            };
+            let result = result.map_err(|error| match error {
+                    ProviderError::BootstrapMissing => "Music catalog configuration unavailable. Videos is a separate general search mode.".to_owned(),
                     ProviderError::ResolverMissing => {
                         "Search unavailable: yt-dlp.exe not found".to_owned()
                     }
@@ -413,31 +424,22 @@ impl Desktop {
     }
 
     fn draw(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("player")
-            .exact_size(112.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(18))
-            .show(ui, |ui| self.player(ui));
-        egui::Panel::left("navigation")
-            .exact_size(176.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).inner_margin(18))
-            .show(ui, |ui| self.navigation(ui));
-        // The side panel collapses on narrower windows; Queue remains accessible
-        // from navigation, and the bottom transport never disappears.
-        if ui.available_width() >= 760.0 {
-            egui::Panel::right("now-playing")
-                .exact_size(290.0)
-                .resizable(false)
-                .frame(Frame::new().fill(PANEL).inner_margin(18))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.now_playing(ui));
-                });
+        // Root geometry, not bottom-panel auto-sizing or nested column minima.
+        // Each pane owns a disjoint clipping rectangle.
+        let bounds = ui.available_rect_before_wrap();
+        let panes = ShellRects::new(bounds);
+        self.artwork.begin_frame(self.queue.get(self.selected).and_then(|q| cover_id(&q.entry)));
+        ui.painter().rect_filled(bounds, 0, BACK);
+        pane(ui, "navigation", panes.nav, PANEL, 18.0, |ui| self.navigation(ui));
+        if let Some(side) = panes.side {
+            pane(ui, "now-playing", side, PANEL, 16.0, |ui| {
+                egui::ScrollArea::vertical().id_salt("side-scroll").show(ui, |ui| self.now_playing(ui));
+            });
         }
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(BACK).inner_margin(24))
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| match self.page {
+        pane(ui, "main", panes.main, BACK, 24.0, |ui| {
+            egui::ScrollArea::vertical().id_salt("main-scroll").show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                match self.page {
                     Page::Discover => self.discover(ui),
                     Page::Queue => {
                         heading(ui, "Your queue", "Play or remove any track, at any time.");
@@ -445,8 +447,11 @@ impl Desktop {
                         self.queue_panel(ui);
                     }
                     Page::Sources => self.sources(ui),
-                });
+                }
             });
+        });
+        pane(ui, "transport", panes.footer, PANEL, 12.0, |ui| self.player(ui));
+        self.poll_artwork(ui.ctx());
     }
 
     fn navigation(&mut self, ui: &mut Ui) {
@@ -534,7 +539,24 @@ impl Desktop {
                     }
                 });
             });
-        ui.add_space(16.0);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let old = self.catalog_mode;
+            ui.add_enabled_ui(self.search.is_none(), |ui| {
+                ui.selectable_value(&mut self.catalog_mode, CatalogMode::Songs, "Songs");
+                ui.selectable_value(&mut self.catalog_mode, CatalogMode::Videos, "Videos");
+            });
+            if old != self.catalog_mode {
+                self.results.clear();
+                self.search_status.clear();
+                self.start_search();
+            }
+        });
+        ui.label(RichText::new(match self.catalog_mode {
+            CatalogMode::Songs => "Music catalog · audio tracks",
+            CatalogMode::Videos => "General YouTube · videos and edits may appear",
+        }).size(11.0).color(MUTED));
+        ui.add_space(12.0);
         if self.results.is_empty() && self.search.is_none() && self.search_status.is_empty() {
             Frame::new()
                 .fill(CARD)
@@ -593,13 +615,15 @@ impl Desktop {
                     .corner_radius(10)
                     .inner_margin(8)
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             self.artwork.cover(ui, Some(&track.id), 48.0);
-                            let width = (ui.available_width() - 94.0).max(36.0);
+                            let width = (ui.available_width() - 88.0).max(36.0);
                             ui.allocate_ui_with_layout(
                                 vec2(width, 48.0),
                                 Layout::top_down(Align::Min),
                                 |ui| {
+                                    ui.set_width(width);
                                     clipped(ui, &track.title, 14.0, TEXT, true);
                                     clipped(ui, &track.artist, 11.0, MUTED, false);
                                 },
@@ -756,6 +780,7 @@ impl Desktop {
                     .corner_radius(10)
                     .inner_margin(7)
                     .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             self.artwork.cover(ui, cover_id(&item.entry), 37.0);
                             let width = (ui.available_width() - 40.0).max(32.0);
@@ -763,6 +788,7 @@ impl Desktop {
                                 vec2(width, 37.0),
                                 Layout::top_down(Align::Min),
                                 |ui| {
+                                    ui.set_width(width);
                                     if ui
                                         .add(
                                             egui::Button::new(
@@ -809,146 +835,130 @@ impl Desktop {
 
     fn player(&mut self, ui: &mut Ui) {
         let busy = self.busy();
-        let paused = self
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.phase == PlaybackPhase::Paused);
-        let mut toggle = false;
+        let paused = self.snapshot.as_ref().is_some_and(|s| s.phase == PlaybackPhase::Paused);
+        let rect = ui.max_rect();
+        let bar = TransportRects::new(rect);
+        let item = self.queue.get(self.selected);
+        let mut metadata = child(ui, "track-info", bar.info);
+        metadata.horizontal(|ui| {
+            self.artwork.cover(ui, item.and_then(|q| cover_id(&q.entry)), 48.0);
+            let width = ui.available_width().max(0.0);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                clipped(ui, item.map_or("No track selected", |q| q.title.as_str()), 14.0, TEXT, true);
+                clipped(ui, item.map_or("Discover music", |q| q.subtitle.as_str()), 11.0, MUTED, false);
+            });
+        });
+        let mut controls = child(ui, "transport-controls", bar.controls);
+        controls.spacing_mut().item_spacing.x = 8.0;
         let mut previous = false;
+        let mut toggle = false;
         let mut next = false;
         let mut stop = false;
         let mut repeat = false;
-        let status = self.status();
-        let item = self.queue.get(self.selected);
-        ui.columns(3, |cols| {
-            cols[0].horizontal(|ui| {
-                self.artwork
-                    .cover(ui, item.and_then(|q| cover_id(&q.entry)), 54.0);
-                ui.vertical(|ui| {
-                    clipped(
-                        ui,
-                        item.map_or("No track selected", |q| q.title.as_str()),
-                        15.0,
-                        TEXT,
-                        true,
-                    );
-                    clipped(
-                        ui,
-                        item.map_or("Discover music", |q| q.subtitle.as_str()),
-                        11.0,
-                        MUTED,
-                        false,
-                    );
-                });
-            });
-            cols[1].with_layout(Layout::top_down(Align::Center), |ui| {
-                ui.horizontal(|ui| {
-                    previous =
-                        icon_button(ui, Glyph::Previous, "Previous track", busy, false, 34.0);
-                    toggle = icon_button(
-                        ui,
-                        if busy && !paused {
-                            Glyph::Pause
-                        } else {
-                            Glyph::Play
-                        },
-                        if busy && !paused {
-                            "Pause"
-                        } else {
-                            "Play / resume"
-                        },
-                        busy || !self.queue.is_empty(),
-                        true,
-                        46.0,
-                    );
-                    next = icon_button(ui, Glyph::Next, "Next track", busy, false, 34.0);
-                    stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 30.0);
-                    repeat = icon_button(
-                        ui,
-                        Glyph::Repeat,
-                        if self.repeat {
-                            "Repeat all: on"
-                        } else {
-                            "Repeat all: off"
-                        },
-                        true,
-                        self.repeat,
-                        30.0,
-                    );
-                });
-                ui.add_space(3.0);
-                ui.label(RichText::new(&status).size(10.0).color(MUTED));
-            });
-            cols[2].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().slider_width = 90.0;
-                if ui
-                    .add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false))
-                    .on_hover_text("Volume")
-                    .changed()
-                    && let Some(playback) = &self.playback
-                {
-                    playback.set_volume(self.volume);
-                }
-                ui.label(
-                    RichText::new(format!("{}%", (self.volume * 100.0).round() as u32))
-                        .size(11.0)
-                        .color(MUTED),
-                );
-            });
+        controls.horizontal(|ui| {
+            previous = icon_button(ui, Glyph::Previous, "Previous track", busy, false, 34.0);
+            toggle = icon_button(ui, if busy && !paused { Glyph::Pause } else { Glyph::Play },
+                if busy && !paused { "Pause" } else { "Play / resume" }, busy || !self.queue.is_empty(), true, 44.0);
+            next = icon_button(ui, Glyph::Next, "Next track", busy, false, 34.0);
+            stop = icon_button(ui, Glyph::Stop, "Stop playback", busy, false, 30.0);
+            repeat = icon_button(ui, Glyph::Repeat, if self.repeat { "Repeat all: on" } else { "Repeat all: off" }, true, self.repeat, 30.0);
         });
-        if previous {
-            self.command(PlaybackCommand::Previous);
-        }
-        if next {
-            self.command(PlaybackCommand::Next);
-        }
-        if stop {
-            self.command(PlaybackCommand::Stop);
-        }
+        let mut volume = child(ui, "volume", bar.volume);
+        volume.horizontal(|ui| {
+            ui.label(RichText::new("Volume").size(11.0).color(MUTED));
+            ui.spacing_mut().slider_width = 76.0;
+            if ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.0).show_value(false)).on_hover_text("Volume").changed()
+                && let Some(playback) = &self.playback {
+                playback.set_volume(self.volume);
+            }
+            ui.label(RichText::new(format!("{}%", (self.volume * 100.0).round() as u32)).size(11.0).color(MUTED));
+        });
+        if previous { self.command(PlaybackCommand::Previous); }
+        if next { self.command(PlaybackCommand::Next); }
+        if stop { self.command(PlaybackCommand::Stop); }
         if repeat {
             self.repeat = !self.repeat;
-            if let Some(playback) = &self.playback {
-                playback.set_repeat(self.repeat);
-            }
+            if let Some(playback) = &self.playback { playback.set_repeat(self.repeat); }
         }
         if toggle {
-            if !busy {
-                self.play();
-            } else if paused {
-                self.command(PlaybackCommand::Resume);
-            } else {
-                self.command(PlaybackCommand::Pause);
-            }
+            if !busy { self.play(); } else if paused { self.command(PlaybackCommand::Resume); } else { self.command(PlaybackCommand::Pause); }
         }
-        ui.add_space(8.0);
-        let (ms, duration) = self
-            .snapshot
-            .as_ref()
-            .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
-        ui.horizontal(|ui| {
+        let mut status = child(ui, "transport-status", bar.status);
+        clipped(&mut status, &self.status(), 10.0, MUTED, false);
+        let mut progress = child(ui, "transport-progress", bar.progress);
+        let (ms, duration) = self.snapshot.as_ref().map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
+        progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
             let (rect, response) = ui.allocate_exact_size(vec2(width, 5.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 3, CARD);
             if let Some(total) = duration.filter(|n| *n > 0) {
                 let fraction = (ms as f32 / total as f32).clamp(0.0, 1.0);
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(
-                        rect.min,
-                        vec2(rect.width() * fraction, rect.height()),
-                    ),
-                    3,
-                    ACCENT,
-                );
+                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height())), 3, ACCENT);
             }
             response.on_hover_text("Decoded audio position — seeking is not available yet");
-            ui.label(
-                RichText::new(duration.map_or("--:--".to_owned(), clock))
-                    .size(11.0)
-                    .color(MUTED),
-            );
+            ui.label(RichText::new(duration.map_or("--:--".to_owned(), clock)).size(11.0).color(MUTED));
         });
     }
+}
+
+struct ShellRects {
+    nav: egui::Rect,
+    main: egui::Rect,
+    side: Option<egui::Rect>,
+    footer: egui::Rect,
+}
+
+impl ShellRects {
+    fn new(bounds: egui::Rect) -> Self {
+        let footer_top = (bounds.bottom() - 120.0).max(bounds.top());
+        let nav_right = (bounds.left() + 176.0).min(bounds.right());
+        let side_left = if bounds.width() >= 1120.0 { bounds.right() - 290.0 } else { bounds.right() };
+        let rect = |l, t, r, b| egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b));
+        Self {
+            nav: rect(bounds.left(), bounds.top(), nav_right, footer_top),
+            main: rect(nav_right, bounds.top(), side_left, footer_top),
+            side: (side_left < bounds.right()).then(|| rect(side_left, bounds.top(), bounds.right(), footer_top)),
+            footer: rect(bounds.left(), footer_top, bounds.right(), bounds.bottom()),
+        }
+    }
+}
+
+struct TransportRects {
+    info: egui::Rect,
+    controls: egui::Rect,
+    volume: egui::Rect,
+    status: egui::Rect,
+    progress: egui::Rect,
+}
+
+impl TransportRects {
+    fn new(rect: egui::Rect) -> Self {
+        let x = rect.center().x;
+        let y = rect.top();
+        let row = |left, top, right, bottom| egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
+        Self {
+            info: row(rect.left(), y, x - 120.0, y + 50.0),
+            controls: row(x - 104.0, y, x + 104.0, y + 50.0),
+            volume: row(rect.right() - 178.0, y + 10.0, rect.right(), y + 48.0),
+            status: row(x - 104.0, y + 52.0, x + 104.0, y + 67.0),
+            progress: row(rect.left(), y + 72.0, rect.right(), rect.bottom()),
+        }
+    }
+}
+
+fn child(ui: &mut Ui, id: &str, rect: egui::Rect) -> Ui {
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)));
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    child.set_width(rect.width());
+    child
+}
+
+fn pane(ui: &mut Ui, id: &str, rect: egui::Rect, fill: Color32, padding: f32, content: impl FnOnce(&mut Ui)) {
+    ui.painter().rect_filled(rect, 0, fill);
+    let mut inner = child(ui, id, rect.shrink(padding));
+    content(&mut inner);
 }
 
 fn clock(ms: u64) -> String {
@@ -959,7 +969,6 @@ fn clock(ms: u64) -> String {
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
-        self.poll_artwork(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -1131,6 +1140,23 @@ mod tests {
         assert_eq!(app.queue[0].title, "HTTPS audio");
         assert!(!app.queue[0].subtitle.contains("secret"));
         assert_eq!(clock(272788), "4:32");
+    }
+
+    #[test]
+    fn fixed_transport_rectangles_remain_inside_viewport() {
+        for (width, height) in [(940.0, 600.0), (1240.0, 780.0), (1674.0, 896.0), (1920.0, 1080.0)] {
+            let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 25.0), vec2(width, height));
+            let panes = ShellRects::new(viewport);
+            assert_eq!(panes.main.bottom(), panes.footer.top());
+            assert_eq!(panes.nav.bottom(), panes.footer.top());
+            let inner = panes.footer.shrink(12.0);
+            let bar = TransportRects::new(inner);
+            for r in [bar.info, bar.controls, bar.volume, bar.status, bar.progress] {
+                assert!(inner.contains_rect(r), "{r:?} outside {inner:?}");
+            }
+            assert!(bar.controls.width() >= 204.0);
+            assert!(bar.progress.height() >= 20.0);
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod resolver;
 mod session;
 
 use super::{MusicProvider, ProviderError, Result, StreamResolver, StreamTicket, Track};
-use catalog::{parse_search, valid_id};
+use catalog::{parse_search, parse_songs, valid_id};
 use resolver::select_direct_audio;
 use serde_json::json;
 use session::Session;
@@ -22,6 +22,15 @@ impl LeanProvider {
         Ok(Self {
             session: Session::new()?,
         })
+    }
+
+    /// Explicit songs-only catalog; does not resolve media or fall back to video search.
+    pub fn search_songs(&mut self, query: &str) -> Result<Vec<Track>> {
+        if query.trim().is_empty() || query.len() > 1024 || query.chars().any(char::is_control) {
+            return Err(ProviderError::InvalidInput);
+        }
+        let value = self.session.request("search", json!({"query": query, "params": "EgWKAQIIAQ%3D%3D"}))?;
+        parse_songs(&value)
     }
 }
 

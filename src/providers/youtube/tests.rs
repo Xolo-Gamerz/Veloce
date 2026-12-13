@@ -34,7 +34,36 @@ fn bounded_catalog_deduplicates_and_limits() {
 }
 
 #[test]
+fn songs_mode_excludes_videos_and_untyped_results() {
+    let typed = |id, kind| {
+        let mut v = item(id);
+        v["musicResponsiveListItemRenderer"]["overlay"] = json!({
+            "musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{
+                "playNavigationEndpoint":{"watchEndpoint":{"watchEndpointMusicSupportedConfigs":{
+                    "watchEndpointMusicConfig":{"musicVideoType":kind}
+                }}}
+            }}}
+        });
+        v
+    };
+    let data = json!({"contents":{"items":[
+        typed("AAAAAAAAAAA", "MUSIC_VIDEO_TYPE_ATV"),
+        typed("BBBBBBBBBBB", "MUSIC_VIDEO_TYPE_OMV"),
+        typed("CCCCCCCCCCC", "MUSIC_VIDEO_TYPE_UGC"),
+        item("DDDDDDDDDDD"),
+        typed("AAAAAAAAAAA", "MUSIC_VIDEO_TYPE_ATV")
+    ]}});
+    let songs = parse_songs(&data).unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].id, "AAAAAAAAAAA");
+}
+
+#[test]
 fn bootstrap_and_body_limits() {
+    assert_eq!(
+        find_client_version(r#"ytcfg.set({"INNERTUBE_CONTEXT":{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20261212.01.00"}},"other":true});"#).as_deref(),
+        Some("1.20261212.01.00")
+    );
     assert_eq!(
         find_client_version(r#"{"INNERTUBE_CLIENT_VERSION":"1.20261211.01.00"}"#).as_deref(),
         Some("1.20261211.01.00")
