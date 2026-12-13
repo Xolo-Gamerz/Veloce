@@ -49,7 +49,11 @@ pub struct RecoveringAudio {
 
 impl RecoveringAudio {
     pub fn open(id: &str) -> Result<Self> {
-        if id.len() != 11 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if id.len() != 11
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(ProviderError::InvalidInput);
         }
         let id = id.to_owned();
@@ -62,22 +66,30 @@ impl RecoveringAudio {
             let mut prefix = Prefix::default();
             let mut stats = Stats::default();
             let outcome = run(&id, &producer, &worker_active, &mut prefix, &mut stats);
-            println!("bench_recovery={}", serde_json::json!({
-                "attempts": stats.attempts,
-                "replayed_prefix_bytes": stats.replayed_bytes,
-                "verified_prefix": stats.verified_prefix,
-                "published_bytes": prefix.bytes,
-                "resolver_peak_commit": stats.peak_commit,
-                "success": outcome.is_ok(),
-                "queue_capacity_bytes": QUEUE,
-                "inner_queue_capacity_bytes": pipe_buffer::CHUNK,
-            }));
+            println!(
+                "bench_recovery={}",
+                serde_json::json!({
+                    "attempts": stats.attempts,
+                    "replayed_prefix_bytes": stats.replayed_bytes,
+                    "verified_prefix": stats.verified_prefix,
+                    "published_bytes": prefix.bytes,
+                    "resolver_peak_commit": stats.peak_commit,
+                    "success": outcome.is_ok(),
+                    "queue_capacity_bytes": QUEUE,
+                    "inner_queue_capacity_bytes": pipe_buffer::CHUNK,
+                })
+            );
             let _ = tx.send(outcome);
             // EOF permits the decoder to drain verified data. The separate
             // result channel is authoritative, even when decoding ends cleanly.
             producer.end(None);
         });
-        Ok(Self { reader, active, worker: Some(worker), result })
+        Ok(Self {
+            reader,
+            active,
+            worker: Some(worker),
+            result,
+        })
     }
 
     pub fn reader(&self) -> PipeAudioReader {
@@ -85,11 +97,16 @@ impl RecoveringAudio {
     }
 
     pub fn finish(&mut self) -> Result<(f64, usize)> {
-        io::copy(&mut self.reader, &mut io::sink()).map_err(|_| ProviderError::MediaPipeReadFailed)?;
+        io::copy(&mut self.reader, &mut io::sink())
+            .map_err(|_| ProviderError::MediaPipeReadFailed)?;
         if let Some(worker) = self.worker.take() {
-            worker.join().map_err(|_| ProviderError::ResolverProcessControl)?;
+            worker
+                .join()
+                .map_err(|_| ProviderError::ResolverProcessControl)?;
         }
-        self.result.recv().map_err(|_| ProviderError::ResolverProcessControl)?
+        self.result
+            .recv()
+            .map_err(|_| ProviderError::ResolverProcessControl)?
     }
 }
 
@@ -106,7 +123,12 @@ impl Drop for RecoveringAudio {
 }
 
 fn retryable(error: ProviderError) -> bool {
-    matches!(error, ProviderError::ResolverConnectionLost | ProviderError::ResolverTransferTimeout | ProviderError::ResolverTransferIncomplete)
+    matches!(
+        error,
+        ProviderError::ResolverConnectionLost
+            | ProviderError::ResolverTransferTimeout
+            | ProviderError::ResolverTransferIncomplete
+    )
 }
 
 fn run(
@@ -137,7 +159,9 @@ fn run(
         let mut verified = attempt == 0 || target == 0;
         let mut bytes = [0; pipe_buffer::CHUNK];
         loop {
-            let count = reader.read(&mut bytes).map_err(|_| ProviderError::MediaPipeReadFailed)?;
+            let count = reader
+                .read(&mut bytes)
+                .map_err(|_| ProviderError::MediaPipeReadFailed)?;
             if count == 0 {
                 break;
             }
@@ -180,12 +204,19 @@ fn run(
                 }
                 return Ok((duration, stats.peak_commit));
             }
-            Err(error) if attempt == 0 && retryable(error)
-                && prefix.bytes > 0 && prefix.bytes <= MAX_REPLAY_BYTES && duration.is_some()
-                && !producer.is_cancelled() =>
+            Err(error)
+                if attempt == 0
+                    && retryable(error)
+                    && prefix.bytes > 0
+                    && prefix.bytes <= MAX_REPLAY_BYTES
+                    && duration.is_some()
+                    && !producer.is_cancelled() =>
             {
                 first_duration = duration;
-                eprintln!("recovery_restart reason={error} prefix_bytes={}", prefix.bytes);
+                eprintln!(
+                    "recovery_restart reason={error} prefix_bytes={}",
+                    prefix.bytes
+                );
             }
             Err(error) => return Err(error),
         }
@@ -206,19 +237,29 @@ mod tests {
         replay.append(b"cdef");
         assert!(first.verify(&replay).is_ok());
         replay.append(b"g");
-        assert_eq!(first.verify(&replay), Err(ProviderError::ReplayPrefixIncomplete));
+        assert_eq!(
+            first.verify(&replay),
+            Err(ProviderError::ReplayPrefixIncomplete)
+        );
         let mut changed = Prefix::default();
         changed.append(b"abcdeg");
-        assert_eq!(first.verify(&changed), Err(ProviderError::ReplayPrefixMismatch));
+        assert_eq!(
+            first.verify(&changed),
+            Err(ProviderError::ReplayPrefixMismatch)
+        );
     }
 
     #[test]
     fn access_denial_is_never_retryable() {
         for error in [
-            ProviderError::HttpForbidden, ProviderError::HttpUnauthorized,
-            ProviderError::BotVerificationRequired, ProviderError::LoginRequired,
-            ProviderError::AgeVerificationRequired, ProviderError::RateLimited,
-            ProviderError::ResolverFailed, ProviderError::MediaPipeReadFailed,
+            ProviderError::HttpForbidden,
+            ProviderError::HttpUnauthorized,
+            ProviderError::BotVerificationRequired,
+            ProviderError::LoginRequired,
+            ProviderError::AgeVerificationRequired,
+            ProviderError::RateLimited,
+            ProviderError::ResolverFailed,
+            ProviderError::MediaPipeReadFailed,
         ] {
             assert!(!retryable(error));
         }

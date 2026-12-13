@@ -338,7 +338,9 @@ fn run_recovery_bench(id: &str, headless: bool) -> Result<()> {
         .map_err(|_| "stream is not decodable as forward-only M4A".into())
         .and_then(|source| {
             render_source_measured(
-                source, headless, false,
+                source,
+                headless,
+                false,
                 || {
                     println!("first_pcm_ms={}", started.elapsed().as_millis());
                     println!("first_pcm_before_pipe_eof={}", !reader.producer_eof());

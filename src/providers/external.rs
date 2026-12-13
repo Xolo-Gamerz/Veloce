@@ -21,12 +21,12 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[path = "pipe_buffer.rs"]
 mod pipe_buffer;
-#[path = "telemetry.rs"]
-mod telemetry;
 #[path = "recovery.rs"]
 mod recovery;
-pub use recovery::RecoveringAudio;
+#[path = "telemetry.rs"]
+mod telemetry;
 pub use pipe_buffer::PipeAudioReader;
+pub use recovery::RecoveringAudio;
 
 static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
@@ -376,7 +376,11 @@ impl PipeAudio {
                 reason
             });
         }
-        Ok((self.observed_duration.ok_or(ProviderError::InvalidResponse)?, peak))
+        Ok((
+            self.observed_duration
+                .ok_or(ProviderError::InvalidResponse)?,
+            peak,
+        ))
     }
 }
 
