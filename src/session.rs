@@ -496,8 +496,13 @@ pub struct GuiPlayback {
 
 impl GuiPlayback {
     pub fn start(mut list: Playlist, volume: f32, headless: bool) -> Self {
-        if list.current.is_none() { list.advance(false); }
-        let queue = Arc::new(Mutex::new(LiveQueue { list, accepting: true }));
+        if list.current.is_none() {
+            list.advance(false);
+        }
+        let queue = Arc::new(Mutex::new(LiveQueue {
+            list,
+            accepting: true,
+        }));
         let control = Arc::new(Control {
             gui: true,
             volume: Mutex::new(Some(volume.clamp(0.0, 1.0))),
@@ -537,9 +542,15 @@ impl GuiPlayback {
 
     /// Queue -> control lock order is shared by UI and worker. Switches mutate
     /// current and cancel the old decoder atomically relative to track completion.
-    pub fn edit(&self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> Option<Playlist> {
+    pub fn edit(
+        &self,
+        switch: bool,
+        change: impl FnOnce(&mut Playlist) -> bool,
+    ) -> Option<Playlist> {
         let mut queue = self.queue.lock().unwrap();
-        if !queue.accepting || self.control.action() == Action::Quit { return None; }
+        if !queue.accepting || self.control.action() == Action::Quit {
+            return None;
+        }
         if change(&mut queue.list) && switch && self.control.state.lock().unwrap().track != 0 {
             self.control.command("skip", None);
         }
@@ -548,8 +559,15 @@ impl GuiPlayback {
 
     pub fn command(&self, command: PlaybackCommand) {
         match command {
-            PlaybackCommand::Next => { self.edit(true, |list| { list.advance(false); true }); }
-            PlaybackCommand::Previous => { self.edit(true, Playlist::previous); }
+            PlaybackCommand::Next => {
+                self.edit(true, |list| {
+                    list.advance(false);
+                    true
+                });
+            }
+            PlaybackCommand::Previous => {
+                self.edit(true, Playlist::previous);
+            }
             PlaybackCommand::Pause => self.control.command("pause", None),
             PlaybackCommand::Resume => self.control.command("resume", None),
             PlaybackCommand::Stop => self.control.command("quit", None),
@@ -615,7 +633,9 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
                 q.accepting = false;
                 break;
             };
-            if !control.begin(1) { break; }
+            if !control.begin(1) {
+                break;
+            }
             item.entry.clone()
         };
         let result = run_track(control, &entry, device);
@@ -624,7 +644,9 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
             Action::Quit => break,
             Action::Skip => {} // The explicit command already selected the next item.
             Action::Run => {
-                let Some(_) = result? else { return Err("track ended without PCM".into()); };
+                let Some(_) = result? else {
+                    return Err("track ended without PCM".into());
+                };
                 q.list.advance(true);
             }
         }

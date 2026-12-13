@@ -215,23 +215,42 @@ impl Desktop {
             added = list.add(item);
             added
         }) {
-            self.notice = if added { "Added to queue" } else { "Already playing, queued, or queue full" }.to_owned();
+            self.notice = if added {
+                "Added to queue"
+            } else {
+                "Already playing, queued, or queue full"
+            }
+            .to_owned();
         }
     }
 
     fn add_source(&mut self) {
         let value = self.source.trim();
-        if value.is_empty() { return; }
+        if value.is_empty() {
+            return;
+        }
         match Entry::parse(value.into()) {
-            Ok(entry) => { self.add(entry.into()); self.source.clear(); }
-            Err(_) => self.notice = "Invalid source. Use a local path, HTTPS URL or yt:video-id.".to_owned(),
+            Ok(entry) => {
+                self.add(entry.into());
+                self.source.clear();
+            }
+            Err(_) => {
+                self.notice =
+                    "Invalid source. Use a local path, HTTPS URL or yt:video-id.".to_owned()
+            }
         }
     }
 
     fn play(&mut self) {
-        if self.busy() { return; }
-        if self.list.current.is_none() { self.list.advance(false); }
-        if self.list.current.is_none() { return; }
+        if self.busy() {
+            return;
+        }
+        if self.list.current.is_none() {
+            self.list.advance(false);
+        }
+        if self.list.current.is_none() {
+            return;
+        }
         self.playback = Some(GuiPlayback::start(self.list.clone(), self.volume, false));
         self.snapshot = None;
         self.notice.clear();
@@ -247,11 +266,15 @@ impl Desktop {
     }
 
     fn select(&mut self, entry: Entry) {
-        if self.edit_list(true, |list| list.select(&entry)) { self.play(); }
+        if self.edit_list(true, |list| list.select(&entry)) {
+            self.play();
+        }
     }
 
     fn play_result(&mut self, track: Song, immediate: bool) {
-        let Ok(id) = crate::youtube_input::video_id(&track.id) else { return; };
+        let Ok(id) = crate::youtube_input::video_id(&track.id) else {
+            return;
+        };
         let item = Queued {
             entry: Entry::External(id),
             title: track.title,
@@ -260,8 +283,12 @@ impl Desktop {
             duration_ms: track.duration_ms,
         };
         if immediate {
-            if self.edit_list(true, |list| list.play_now(item)) { self.play(); }
-        } else { self.add(item); }
+            if self.edit_list(true, |list| list.play_now(item)) {
+                self.play();
+            }
+        } else {
+            self.add(item);
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -689,7 +716,8 @@ impl Desktop {
             self.queue_panel(ui);
         } else {
             ui.label(
-                RichText::new(format!("{} tracks in your queue", self.list.upcoming.len())).color(MUTED),
+                RichText::new(format!("{} tracks in your queue", self.list.upcoming.len()))
+                    .color(MUTED),
             );
         }
     }
@@ -760,25 +788,39 @@ impl Desktop {
             });
             ui.add_space(3.0);
         }
-        if let Some(entry) = select { self.select(entry); }
-        if let Some(entry) = remove { self.edit_list(false, |list| list.remove(&entry)); }
+        if let Some(entry) = select {
+            self.select(entry);
+        }
+        if let Some(entry) = remove {
+            self.edit_list(false, |list| list.remove(&entry));
+        }
         self.notice_line(ui);
     }
 
     fn history_panel(&mut self, ui: &mut Ui) {
-        heading(ui, "Recently played", "Session history is not part of Up next.");
+        heading(
+            ui,
+            "Recently played",
+            "Session history is not part of Up next.",
+        );
         ui.add_space(16.0);
         let mut chosen = None;
         for (index, item) in self.list.history.iter().enumerate() {
             ui.push_id(("history", index), |ui| {
                 ui.horizontal(|ui| {
                     self.artwork.cover(ui, cover_key(item).as_deref(), 40.0);
-                    if ui.button(&item.title).clicked() { chosen = Some(item.clone()); }
+                    if ui.button(&item.title).clicked() {
+                        chosen = Some(item.clone());
+                    }
                     clipped(ui, &item.subtitle, 11.0, MUTED, false);
                 });
             });
         }
-        if let Some(item) = chosen && self.edit_list(true, |list| list.play_now(item)) { self.play(); }
+        if let Some(item) = chosen
+            && self.edit_list(true, |list| list.play_now(item))
+        {
+            self.play();
+        }
     }
 
     fn player(&mut self, ui: &mut Ui) {
@@ -822,7 +864,14 @@ impl Desktop {
         let mut repeat = false;
         let mut shuffle = false;
         controls.horizontal(|ui| {
-            previous = icon_button(ui, Glyph::Previous, "Previous track", !self.list.history.is_empty(), false, 34.0);
+            previous = icon_button(
+                ui,
+                Glyph::Previous,
+                "Previous track",
+                !self.list.history.is_empty(),
+                false,
+                34.0,
+            );
             toggle = icon_button(
                 ui,
                 if busy && !paused {
@@ -849,7 +898,18 @@ impl Desktop {
                 self.list.repeat != Repeat::Off,
                 30.0,
             );
-            shuffle = icon_button(ui, Glyph::Shuffle, if self.list.shuffle { "Shuffle: on" } else { "Shuffle: off" }, true, self.list.shuffle, 30.0);
+            shuffle = icon_button(
+                ui,
+                Glyph::Shuffle,
+                if self.list.shuffle {
+                    "Shuffle: on"
+                } else {
+                    "Shuffle: off"
+                },
+                true,
+                self.list.shuffle,
+                30.0,
+            );
             if self.list.repeat == Repeat::One {
                 ui.label(RichText::new("1").size(11.0).color(ACCENT));
             }
@@ -882,10 +942,16 @@ impl Desktop {
             self.command(PlaybackCommand::Stop);
         }
         if repeat {
-            self.edit_list(false, |list| { list.repeat = list.repeat.cycle(); true });
+            self.edit_list(false, |list| {
+                list.repeat = list.repeat.cycle();
+                true
+            });
         }
         if shuffle {
-            self.edit_list(false, |list| { list.shuffle = !list.shuffle; true });
+            self.edit_list(false, |list| {
+                list.shuffle = !list.shuffle;
+                true
+            });
         }
         if toggle {
             if !busy {
@@ -903,8 +969,7 @@ impl Desktop {
             .snapshot
             .as_ref()
             .map_or((0, None), |s| (s.decoded_ms, s.duration_ms));
-        let duration =
-            duration.or_else(|| self.list.current.as_ref().and_then(|q| q.duration_ms));
+        let duration = duration.or_else(|| self.list.current.as_ref().and_then(|q| q.duration_ms));
         progress.horizontal(|ui| {
             ui.label(RichText::new(clock(ms)).size(11.0).color(MUTED));
             let width = (ui.available_width() - 58.0).max(0.0);
@@ -1097,7 +1162,9 @@ pub fn engine_smoke(entries: Vec<Entry>) -> crate::Result<()> {
 // Real engine + fake external subprocess contract: the first download remains
 // gated while metadata search must finish. Then append, skip and wrap.
 pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
-    if entries.len() != 2 { return Err("queue smoke expects two sources".into()); }
+    if entries.len() != 2 {
+        return Err("queue smoke expects two sources".into());
+    }
     let second = entries.pop().unwrap();
     let first = entries.pop().unwrap();
     let mut list = Playlist::default();
@@ -1108,9 +1175,14 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
         loop {
             let s = playback.snapshot();
             if s.list.current.as_ref().is_some_and(|i| &i.entry == entry)
-                && s.phase == PlaybackPhase::Playing && s.decoded_ms > 0 { return Ok(()); }
+                && s.phase == PlaybackPhase::Playing
+                && s.decoded_ms > 0
+            {
+                return Ok(());
+            }
             if matches!(s.phase, PlaybackPhase::Failed(_) | PlaybackPhase::Finished)
-                || start.elapsed() > Duration::from_secs(8) {
+                || start.elapsed() > Duration::from_secs(8)
+            {
                 return Err(format!("queue smoke failed: {:?}", s.phase).into());
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -1119,26 +1191,36 @@ pub fn live_queue_smoke(mut entries: Vec<Entry>) -> crate::Result<()> {
     wait(&first)?;
     let mut resolver = veloce::providers::external::YtDlpCliResolver::from_env();
     let tracks = resolver.search("concurrent fixture")?;
-    if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" { return Err("unexpected concurrent search result".into()); }
-    let list = playback.edit(false, |list| {
-        assert!(list.add(second.clone().into()));
-        assert!(!list.add(second.clone().into()));
-        assert!(!list.add(first.clone().into()));
-        true
-    }).ok_or("queue edit rejected")?;
+    if tracks.len() != 1 || tracks[0].id != "AAAAAAAAAAA" {
+        return Err("unexpected concurrent search result".into());
+    }
+    let list = playback
+        .edit(false, |list| {
+            assert!(list.add(second.clone().into()));
+            assert!(!list.add(second.clone().into()));
+            assert!(!list.add(first.clone().into()));
+            true
+        })
+        .ok_or("queue edit rejected")?;
     assert_eq!(list.upcoming.len(), 1);
-    playback.edit(true, |list| list.select(&second)).ok_or("direct selection failed")?;
+    playback
+        .edit(true, |list| list.select(&second))
+        .ok_or("direct selection failed")?;
     wait(&second)?;
     assert!(playback.snapshot().list.upcoming.is_empty());
     playback.command(PlaybackCommand::Previous);
     wait(&first)?;
-    playback.edit(false, |list| list.add(second.clone().into())).ok_or("append failed")?;
+    playback
+        .edit(false, |list| list.add(second.clone().into()))
+        .ok_or("append failed")?;
     playback.command(PlaybackCommand::Next);
     wait(&second)?;
     playback.command(PlaybackCommand::Next);
     let start = Instant::now();
     while playback.snapshot().phase != PlaybackPhase::Finished {
-        if start.elapsed() > Duration::from_secs(8) { return Err("empty queue did not stop".into()); }
+        if start.elapsed() > Duration::from_secs(8) {
+            return Err("empty queue did not stop".into());
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     println!("gui_live_queue=pass");

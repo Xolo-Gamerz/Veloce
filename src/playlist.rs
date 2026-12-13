@@ -17,13 +17,26 @@ impl From<Entry> for Item {
     fn from(entry: Entry) -> Self {
         let (title, subtitle) = match &entry {
             Entry::File(path) => (
-                std::path::Path::new(path).file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+                std::path::Path::new(path)
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
                 "Local audio".to_owned(),
             ),
             Entry::Http(_) => ("HTTPS audio".to_owned(), "Authorized stream".to_owned()),
-            Entry::External(_) => ("YouTube recording".to_owned(), "External resolver".to_owned()),
+            Entry::External(_) => (
+                "YouTube recording".to_owned(),
+                "External resolver".to_owned(),
+            ),
         };
-        Self { entry, title, subtitle, artwork: None, duration_ms: None }
+        Self {
+            entry,
+            title,
+            subtitle,
+            artwork: None,
+            duration_ms: None,
+        }
     }
 }
 
@@ -37,11 +50,19 @@ pub enum Repeat {
 
 impl Repeat {
     pub fn cycle(self) -> Self {
-        match self { Self::Off => Self::All, Self::All => Self::One, Self::One => Self::Off }
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
     }
 
     pub fn label(self) -> &'static str {
-        match self { Self::Off => "Repeat: off", Self::All => "Repeat: all", Self::One => "Repeat: one" }
+        match self {
+            Self::Off => "Repeat: off",
+            Self::All => "Repeat: all",
+            Self::One => "Repeat: one",
+        }
     }
 }
 
@@ -58,17 +79,28 @@ pub struct Playlist {
 
 impl Default for Playlist {
     fn default() -> Self {
-        let rng = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.as_nanos() as u64).max(1);
-        Self { current: None, upcoming: VecDeque::new(), history: VecDeque::new(),
-            repeat: Repeat::Off, shuffle: false, enrolled: false, rng }
+        let rng = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64)
+            .max(1);
+        Self {
+            current: None,
+            upcoming: VecDeque::new(),
+            history: VecDeque::new(),
+            repeat: Repeat::Off,
+            shuffle: false,
+            enrolled: false,
+            rng,
+        }
     }
 }
 
 impl Playlist {
     pub fn from_entries(entries: Vec<Entry>) -> Self {
         let mut list = Self::default();
-        for entry in entries { list.add(entry.into()); }
+        for entry in entries {
+            list.add(entry.into());
+        }
         list
     }
 
@@ -78,7 +110,9 @@ impl Playlist {
     }
 
     pub fn add(&mut self, item: Item) -> bool {
-        if self.upcoming.len() >= LIMIT || self.contains(&item.entry) { return false; }
+        if self.upcoming.len() >= LIMIT || self.contains(&item.entry) {
+            return false;
+        }
         self.upcoming.push_back(item);
         true
     }
@@ -90,29 +124,41 @@ impl Playlist {
     }
 
     pub fn play_now(&mut self, item: Item) -> bool {
-        if self.current.as_ref().is_some_and(|i| i.entry == item.entry) { return false; }
+        if self.current.as_ref().is_some_and(|i| i.entry == item.entry) {
+            return false;
+        }
         let queued = self.upcoming.iter().position(|i| i.entry == item.entry);
         let enrolled = queued.is_some();
-        let item = queued.and_then(|index| self.upcoming.remove(index)).unwrap_or(item);
-        if let Some(old) = self.current.take() { self.remember(old); }
+        let item = queued
+            .and_then(|index| self.upcoming.remove(index))
+            .unwrap_or(item);
+        if let Some(old) = self.current.take() {
+            self.remember(old);
+        }
         self.current = Some(item);
         self.enrolled = enrolled;
         true
     }
 
     pub fn remove(&mut self, entry: &Entry) -> bool {
-        let Some(index) = self.upcoming.iter().position(|i| &i.entry == entry) else { return false; };
+        let Some(index) = self.upcoming.iter().position(|i| &i.entry == entry) else {
+            return false;
+        };
         self.upcoming.remove(index);
         true
     }
 
     pub fn select(&mut self, entry: &Entry) -> bool {
-        let Some(item) = self.upcoming.iter().find(|i| &i.entry == entry).cloned() else { return false; };
+        let Some(item) = self.upcoming.iter().find(|i| &i.entry == entry).cloned() else {
+            return false;
+        };
         self.play_now(item)
     }
 
     fn next_index(&mut self) -> usize {
-        if !self.shuffle || self.upcoming.len() < 2 { return 0; }
+        if !self.shuffle || self.upcoming.len() < 2 {
+            return 0;
+        }
         // Local, non-cryptographic random choice; no new dependency.
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
@@ -121,7 +167,9 @@ impl Playlist {
     }
 
     pub fn advance(&mut self, natural: bool) -> bool {
-        if natural && self.repeat == Repeat::One && self.current.is_some() { return true; }
+        if natural && self.repeat == Repeat::One && self.current.is_some() {
+            return true;
+        }
         if let Some(old) = self.current.take() {
             if self.repeat == Repeat::All && self.enrolled && self.upcoming.len() < LIMIT {
                 self.upcoming.push_back(old.clone());
@@ -135,7 +183,9 @@ impl Playlist {
     }
 
     pub fn previous(&mut self) -> bool {
-        let Some(item) = self.history.pop_front() else { return false; };
+        let Some(item) = self.history.pop_front() else {
+            return false;
+        };
         // Going backwards is explicit history navigation, not a new queue insertion.
         if let Some(index) = self.upcoming.iter().position(|i| i.entry == item.entry) {
             self.upcoming.remove(index);
@@ -149,7 +199,9 @@ impl Playlist {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn item(id: &str) -> Item { Entry::External(id.to_owned()).into() }
+    fn item(id: &str) -> Item {
+        Entry::External(id.to_owned()).into()
+    }
 
     #[test]
     fn play_now_does_not_enqueue_and_queue_consumes() {
@@ -175,7 +227,8 @@ mod tests {
 
     #[test]
     fn repeat_one_and_all_are_distinct() {
-        let mut p = Playlist::from_entries(vec![item("AAAAAAAAAAA").entry, item("BBBBBBBBBBB").entry]);
+        let mut p =
+            Playlist::from_entries(vec![item("AAAAAAAAAAA").entry, item("BBBBBBBBBBB").entry]);
         assert!(p.advance(false));
         p.repeat = Repeat::One;
         assert!(p.advance(true));
@@ -194,11 +247,17 @@ mod tests {
     fn shuffle_preserves_membership_and_does_not_duplicate() {
         let mut p = Playlist::default();
         p.shuffle = true;
-        for i in 0..LIMIT { assert!(p.add(item(&format!("{i:011}")))); }
+        for i in 0..LIMIT {
+            assert!(p.add(item(&format!("{i:011}"))));
+        }
         let mut seen = Vec::new();
-        while p.advance(true) { seen.push(p.current.as_ref().unwrap().entry.clone()); }
+        while p.advance(true) {
+            seen.push(p.current.as_ref().unwrap().entry.clone());
+        }
         assert_eq!(seen.len(), LIMIT);
-        for (i, entry) in seen.iter().enumerate() { assert!(!seen[..i].contains(entry)); }
+        for (i, entry) in seen.iter().enumerate() {
+            assert!(!seen[..i].contains(entry));
+        }
         assert_eq!(p.history.len(), LIMIT);
     }
 }
