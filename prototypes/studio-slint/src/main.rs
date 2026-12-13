@@ -138,8 +138,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }};
     }
-    bind!(on_navigate, |s,w,p| { w.set_page(p); s.detail = None; });
-    bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); s.detail = None; });
+    bind!(on_navigate, |s,w,p| { w.set_page(p); w.invoke_scroll_to_top(); s.detail = None; });
+    bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_select_track, |s,w,id| { s.select(id); reset_position(&w); });
     bind!(on_queue_track, |s,w,id| { s.queue(id); });
     bind!(on_remove_track, |s,w,id| { s.queue.retain(|x| *x != id); });
@@ -158,20 +158,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if w.get_position() * s.tracks[s.current as usize].seconds as f32 > 3.0 { reset_position(&w); }
         else if let Some(id) = s.history.first().copied() { s.history.remove(0); s.select(id); reset_position(&w); }
     });
-    bind!(on_seek, |s,w,value| {
-        let seconds = (value * s.tracks[s.current as usize].seconds as f32).round() as i32;
-        w.set_elapsed(clock(seconds));
-    });
+    {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        ui.on_seek(move |value| {
+            if let Some(w) = weak.upgrade() {
+                let s = state.borrow();
+                let seconds = (value * s.tracks[s.current as usize].seconds as f32).round() as i32;
+                w.set_elapsed(clock(seconds));
+            }
+        });
+    }
     bind!(on_select_collection, |s,w,id| {
         if w.get_page() == 5 {
             if let Some(track) = s.tracks.get(id as usize) {
                 let title = track.album.to_string();
                 let ids = s.tracks.iter().filter(|t| t.album == track.album).map(|t| t.id).collect();
                 s.detail = Some((title, ids));
-                w.set_page(7);
+                w.set_page(7); w.invoke_scroll_to_top();
             }
         } else if let Some((name, ids)) = s.playlists.get(id as usize) {
-            s.detail = Some((name.clone(), ids.clone())); w.set_page(7);
+            s.detail = Some((name.clone(), ids.clone())); w.set_page(7); w.invoke_scroll_to_top();
         }
     });
     bind!(on_create_playlist, |s,w| {
@@ -180,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if n <= 20 {
             s.playlists.push((format!("New playlist {n}"), vec![current]));
         }
-        w.set_page(6);
+        w.set_page(6); w.invoke_scroll_to_top();
     });
     bind!(on_play_collection, |s,w| {
         if let Some((_, ids)) = s.detail.clone() && let Some(first) = ids.first().copied() {
@@ -190,6 +197,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|x| x == "--self-test") {
+        use slint::Model;
+        ui.invoke_navigate(5);
+        assert!(ui.get_collections().row_count() > 0);
+        ui.invoke_select_collection(1);
+        assert_eq!(ui.get_page(), 7);
+        assert_eq!(ui.get_songs().row_count(), 2);
+        ui.invoke_play_collection();
+        assert_eq!(ui.get_current().id, 1);
+        assert_eq!(ui.get_drawer_songs().row_count(), 1);
+        ui.invoke_navigate(1);
+        ui.invoke_search("midnight".into());
+        assert_eq!(ui.get_songs().row_count(), 1);
+        ui.invoke_queue_track(3);
+        ui.invoke_queue_track(3);
+        assert_eq!(ui.get_drawer_songs().row_count(), 2);
+        ui.invoke_remove_track(3);
+        assert_eq!(ui.get_drawer_songs().row_count(), 1);
+        ui.invoke_toggle_like();
+        ui.invoke_navigate(4);
+        assert_eq!(ui.get_songs().row_count(), 1);
+        ui.invoke_seek(0.5);
+        assert_eq!(ui.get_elapsed(), clock(154));
+        ui.invoke_create_playlist();
+        assert_eq!(ui.get_page(), 6);
+        assert_eq!(ui.get_collections().row_count(), 3);
+        println!("studio_actions=PASS");
+        return Ok(());
+    }
     if args.get(1).is_some_and(|x| x == "--snapshot") {
         let page = args.get(3).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
         let width = args.get(4).and_then(|s| s.parse::<f32>().ok()).unwrap_or(1240.0);
@@ -221,6 +257,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => Err("snapshot callback not reached".into()),
         }
     } else {
+        let timer = slint::Timer::default();
+        let weak = ui.as_weak();
+        let state = state.clone();
+        timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+            if let Some(w) = weak.upgrade() && w.get_playing() {
+                let total = { let s = state.borrow(); s.tracks[s.current as usize].seconds };
+                let seconds = ((w.get_position() * total as f32).round() as i32 + 1).min(total);
+                w.set_position(seconds as f32 / total as f32);
+                w.set_elapsed(clock(seconds));
+                if seconds == total {
+                    w.invoke_next_track();
+                }
+            }
+        });
         ui.run()?;
         Ok(())
     }

@@ -18,6 +18,7 @@ jobs:
     env:
       SLINT_BACKEND: winit-software
       SLINT_STYLE: fluent-dark
+      SLINT_SCALE_FACTOR: '1'
       CARGO_INCREMENTAL: '0'
     defaults:
       run:
@@ -33,6 +34,8 @@ jobs:
           cache-on-failure: true
       - name: Compile native preview
         run: cargo build --release
+      - name: Verify native preview actions
+        run: ./target/release/veloce-studio-preview.exe --self-test
       - name: Capture native screenshots
         shell: pwsh
         run: |
@@ -42,13 +45,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python -m pip install pillow
-          python -c "from pathlib import Path; from PIL import Image; [(Image.open(p).save(p.with_suffix('.png')),p.unlink()) for p in Path('snapshots').glob('*.ppm')]"
+          python verify_snapshots.py
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
         with:
           name: studio-native-preview
           path: |
             prototypes/studio-slint/target/release/veloce-studio-preview.exe
             prototypes/studio-slint/snapshots/*.png
             prototypes/studio-slint/Cargo.lock
-          if-no-files-found: warn
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: studio-failed-render-diagnostics
+          path: prototypes/studio-slint/snapshots/
+          if-no-files-found: ignore
