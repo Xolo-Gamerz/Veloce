@@ -129,11 +129,14 @@ impl Completion {
                     return Err(io::Error::new(*kind, "resumable media read failed").into());
                 }
                 let m = reader.metrics();
-                (None, serde_json::json!({
-                    "requests": m.requests, "retries": m.retries,
-                    "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
-                    "peak_block_bytes": m.peak_block_bytes,
-                }))
+                (
+                    None,
+                    serde_json::json!({
+                        "requests": m.requests, "retries": m.retries,
+                        "verified_blocks": m.verified_blocks, "discarded_bytes": m.discarded_bytes,
+                        "peak_block_bytes": m.peak_block_bytes,
+                    }),
+                )
             }
             Self::External(pipe) => {
                 if !decoder_ok && !pipe.reader().producer_eof() {
@@ -143,10 +146,16 @@ impl Completion {
                     });
                 }
                 let (duration, peak) = pipe.finish()?;
-                (Some(duration), serde_json::json!({"resolver_peak_commit": peak}))
+                (
+                    Some(duration),
+                    serde_json::json!({"resolver_peak_commit": peak}),
+                )
             }
         };
-        Ok(Finished { expected_duration: duration, metrics })
+        Ok(Finished {
+            expected_duration: duration,
+            metrics,
+        })
     }
 }
 
@@ -162,7 +171,11 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
             }
             let failure = Arc::new(OnceLock::new());
             Ok(Prepared {
-                reader: Box::new(Local { file, cancel: token, failure: failure.clone() }),
+                reader: Box::new(Local {
+                    file,
+                    cancel: token,
+                    failure: failure.clone(),
+                }),
                 seekable: true,
                 hint: None,
                 completion: Completion::File(failure),

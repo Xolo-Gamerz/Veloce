@@ -1,11 +1,11 @@
 //! Single-output interactive streaming queue. No overlapping resolver jobs.
+use crate::media::{self, Cancel, Entry};
+use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
+use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use crate::media::{self, Cancel, Entry};
-use crate::queue::MediaInput;
-use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Action {
@@ -65,7 +65,10 @@ impl Control {
     }
 
     fn invalid(&self) {
-        self.emit("session_command=invalid".into(), json!({"event":"command_rejected","reason":"invalid_command"}));
+        self.emit(
+            "session_command=invalid".into(),
+            json!({"event":"command_rejected","reason":"invalid_command"}),
+        );
     }
 
     fn decoded(&self, milliseconds: u64) {
@@ -229,7 +232,10 @@ fn play_track(
         builder = builder.with_hint(hint);
     }
     let mut source = builder.build()?;
-    let declared_duration = source.total_duration().map(|d| d.as_secs_f64()).filter(|d| *d > 0.0);
+    let declared_duration = source
+        .total_duration()
+        .map(|d| d.as_secs_f64())
+        .filter(|d| *d > 0.0);
     let rate = source.sample_rate();
     let channels = source.channels();
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
@@ -311,9 +317,17 @@ fn play_track(
     }))
 }
 
-fn run_track(control: &Control, entry: &Entry, device: Option<&rodio::mixer::Mixer>) -> crate::Result<Option<(Decoded, media::Finished)>> {
-    let media::Prepared { reader, seekable, hint, mut completion } =
-        media::open(entry, |cancel| control.attach_cancel(cancel))?;
+fn run_track(
+    control: &Control,
+    entry: &Entry,
+    device: Option<&rodio::mixer::Mixer>,
+) -> crate::Result<Option<(Decoded, media::Finished)>> {
+    let media::Prepared {
+        reader,
+        seekable,
+        hint,
+        mut completion,
+    } = media::open(entry, |cancel| control.attach_cancel(cancel))?;
     let decoded = play_track(control, reader, seekable, hint, device);
     if control.action() != Action::Run {
         return Ok(None);
@@ -334,48 +348,76 @@ pub fn run(ids: &[String], headless: bool) -> crate::Result<()> {
 }
 
 pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate::Result<()> {
-    let output = if headless { None } else { Some(OutputStreamBuilder::open_default_stream()?) };
+    let output = if headless {
+        None
+    } else {
+        Some(OutputStreamBuilder::open_default_stream()?)
+    };
     let device = output.as_ref().map(|stream| stream.mixer());
-    let control = Arc::new(Control { structured, ..Control::default() });
+    let control = Arc::new(Control {
+        structured,
+        ..Control::default()
+    });
     let input_control = control.clone();
     std::thread::spawn(move || read_commands(input_control));
     let mut completed = 0;
     let mut skipped = 0;
     let mode = if headless { "headless" } else { "device" };
-    control.emit(format!("session_ready tracks={} mode={mode}", entries.len()), json!({"event":"ready","tracks":entries.len(),"mode":mode}));
+    control.emit(
+        format!("session_ready tracks={} mode={mode}", entries.len()),
+        json!({"event":"ready","tracks":entries.len(),"mode":mode}),
+    );
     for (index, entry) in entries.iter().enumerate() {
         let track = index + 1;
         if !control.begin(track) {
             break;
         }
         let started = Instant::now();
-        control.emit(format!("session_track_open={track}"), json!({"event":"track_open","track":track,"source":entry.kind()}));
+        control.emit(
+            format!("session_track_open={track}"),
+            json!({"event":"track_open","track":track,"source":entry.kind()}),
+        );
         // The entire source adapter, decoder and sink are dropped before
         // acknowledging completion or opening another track.
         let result = run_track(&control, entry, device);
         let action = control.end();
         match action {
             Action::Quit => {
-                control.emit(format!("session_track_cancelled={track}"), json!({"event":"track_cancelled","track":track}));
+                control.emit(
+                    format!("session_track_cancelled={track}"),
+                    json!({"event":"track_cancelled","track":track}),
+                );
                 break;
             }
             Action::Skip => {
                 skipped += 1;
-                control.emit(format!("session_track_skipped={track}"), json!({"event":"track_skipped","track":track}));
+                control.emit(
+                    format!("session_track_skipped={track}"),
+                    json!({"event":"track_skipped","track":track}),
+                );
             }
             Action::Run => {
                 let (decoded, finished) = match result {
                     Ok(Some(result)) => result,
                     Ok(None) => return Err("session ended without PCM".into()),
                     Err(error) => {
-                        let kind = error.downcast_ref::<io::Error>().map(|error| format!("{:?}",error.kind()));
+                        let kind = error
+                            .downcast_ref::<io::Error>()
+                            .map(|error| format!("{:?}", error.kind()));
                         control.emit(format!("session_track_error={track}"), json!({"event":"track_error","track":track,"source":entry.kind(),"io_kind":kind,"reason":"playback_failed"}));
-                        return if structured { Err("engine track failed".into()) } else { Err(error) };
+                        return if structured {
+                            Err("engine track failed".into())
+                        } else {
+                            Err(error)
+                        };
                     }
                 };
                 completed += 1;
                 let wall_ms = started.elapsed().as_millis();
-                let verified = finished.expected_duration.or(decoded.declared_duration).is_some();
+                let verified = finished
+                    .expected_duration
+                    .or(decoded.declared_duration)
+                    .is_some();
                 control.emit(
                     format!("session_track_complete={track} decoded_seconds={:.3} wall_ms={wall_ms}",decoded.seconds),
                     json!({"event":"track_complete","track":track,"decoded_seconds":decoded.seconds,
@@ -385,11 +427,17 @@ pub fn run_entries(entries: &[Entry], headless: bool, structured: bool) -> crate
             }
         }
         if structured {
-            control.emit(String::new(), json!({"event":"resources","track":track,"player":crate::windows::snapshot()?}));
+            control.emit(
+                String::new(),
+                json!({"event":"resources","track":track,"player":crate::windows::snapshot()?}),
+            );
         }
     }
     let quit = control.action() == Action::Quit;
-    control.emit(format!("session_finished completed={completed} skipped={skipped} quit={quit}"), json!({"event":"finished","completed":completed,"skipped":skipped,"quit":quit}));
+    control.emit(
+        format!("session_finished completed={completed} skipped={skipped} quit={quit}"),
+        json!({"event":"finished","completed":completed,"skipped":skipped,"quit":quit}),
+    );
     Ok(())
 }
 
