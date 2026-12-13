@@ -325,6 +325,24 @@ def main():
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+        # Startup failures can occur before the metadata marker or after
+        # metadata but before the first media byte. Both remain terminal.
+        for track, phase, metadata in [
+            ("BBBBBBBBBBB", "before_before_dl_marker_or_unknown", False),
+            ("RRRRRRRRRRR", "after_before_dl_marker", True),
+        ]:
+            denied = subprocess.run([binary, "yt-recover-bench-headless", track],
+                                    env=bench_env, capture_output=True, text=True, timeout=10)
+            assert denied.returncode != 0 and "HttpForbidden" in denied.stderr, denied
+            diag = json.loads(next(line.split("=", 1)[1] for line in denied.stderr.splitlines()
+                                   if line.startswith("resolver_failure=")))
+            report = json.loads(next(line.split("=", 1)[1] for line in denied.stdout.splitlines()
+                                     if line.startswith("bench_recovery=")))
+            assert diag["phase_hint"] == phase and diag["before_dl_metadata_valid"] == metadata, diag
+            assert diag["reported_http_statuses"] == [403] and diag["media_stdout_bytes"] == 0, diag
+            assert report["attempts"] == 1 and report["published_bytes"] == 0, report
+            assert "private-fixture" not in denied.stderr and "https://" not in denied.stderr
+        print("startup_diagnostics_fixture=PASS before_marker=pass after_marker=pass redaction=pass terminal_denial=pass")
         # Production pipe retries remain disabled. The separate recovery
         # experiment restarts only a transient failed job, verifies the prefix,
         # and never releases replayed bytes or retries an access denial.
@@ -380,6 +398,10 @@ def main():
         assert resources["sampled_combined_peak_ws"] >= resources["sampled_player_peak_ws"], resources
         assert resources["sampled_combined_peak_ws"] >= resources["sampled_resolver_tree_peak_ws"], resources
         assert resources["post_resolver_exit_playback_samples"] > 0, resources
+        assert resources["combined_peak_ws_budget_bytes"] == 150_000_000, resources
+        assert resources["sampled_combined_peak_ws_within_budget"], resources
+        assert resources["native_post_exit_mean_ws_budget_bytes"] == 30_000_000, resources
+        assert resources["native_post_exit_mean_ws_within_budget"], resources
         assert int(fault_gate.with_suffix(".attempt").read_text()) == 2
         # A normal completion before the requested injection must not be
         # falsely advertised as a successful recovery exercise.

@@ -16,6 +16,8 @@ use windows_sys::Win32::System::{
 };
 
 const INTERVAL: Duration = Duration::from_millis(100);
+const COMBINED_PEAK_WS_BUDGET: u64 = 150_000_000;
+const NATIVE_POST_EXIT_WS_BUDGET: u64 = 30_000_000;
 
 #[repr(C)]
 struct ProcessList {
@@ -235,6 +237,9 @@ impl Summary {
                 "sampled_player_peak_ws": self.max_player_ws,
                 "sampled_resolver_tree_peak_ws": self.max_child_ws,
                 "sampled_combined_peak_ws": self.max_total_ws,
+                "combined_peak_ws_budget_bytes": COMBINED_PEAK_WS_BUDGET,
+                "sampled_combined_peak_ws_within_budget": (self.samples > self.incomplete)
+                    .then_some(self.max_total_ws < COMBINED_PEAK_WS_BUDGET),
                 "sampled_combined_peak_private": self.max_total_private,
                 "mean_playback_combined_ws": self.sum_playback_ws.checked_div(self.playback_samples),
                 "player_cpu_seconds": player_cpu,
@@ -245,6 +250,9 @@ impl Summary {
                 "resolver_tree_empty_first_sample_ms": self.first_empty_ms,
                 "post_resolver_exit_playback_samples": self.post_exit_samples,
                 "post_resolver_exit_mean_player_ws": self.post_exit_sum_ws.checked_div(self.post_exit_samples),
+                "native_post_exit_mean_ws_budget_bytes": NATIVE_POST_EXIT_WS_BUDGET,
+                "native_post_exit_mean_ws_within_budget": self.post_exit_sum_ws.checked_div(self.post_exit_samples)
+                    .map(|mean| mean < NATIVE_POST_EXIT_WS_BUDGET),
                 "post_resolver_exit_peak_player_ws": (self.post_exit_samples != 0).then_some(self.post_exit_max_ws),
                 "post_resolver_exit_mean_player_private": self.post_exit_sum_private.checked_div(self.post_exit_samples),
             })

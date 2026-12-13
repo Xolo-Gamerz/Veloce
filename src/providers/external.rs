@@ -413,11 +413,16 @@ impl PipeAudio {
             let code = status.code().unwrap_or(-1);
             eprintln!("pipe_failure_stage=child_exit code={code}");
             let reason = child_error(&stderr);
-            return Err(if reason == ProviderError::ResolverFailed {
+            let reason = if reason == ProviderError::ResolverFailed {
                 ProviderError::ResolverExited(code)
             } else {
                 reason
-            });
+            };
+            eprintln!(
+                "resolver_failure={}",
+                failure_diagnostic(&stderr, self.reader.received_bytes(), code, reason)
+            );
+            return Err(reason);
         }
         Ok((
             self.observed_duration
@@ -571,6 +576,63 @@ impl YtDlpCliResolver {
             _flight: flight,
         })
     }
+}
+
+// Only fixed vocabulary and numeric evidence are emitted. The before_dl
+// marker is a phase hint, not a trace of the upstream HTTP request.
+fn failure_diagnostic(
+    stderr: &[u8],
+    media_bytes: u64,
+    code: i32,
+    reason: ProviderError,
+) -> Value {
+    let text = String::from_utf8_lossy(stderr);
+    let metadata_seen = text.lines().any(|line| line.starts_with(PIPE_META));
+    let metadata_valid = pipe_duration(stderr).is_ok();
+    let phase = if media_bytes > 0 {
+        "media_bytes_started"
+    } else if metadata_seen {
+        "after_before_dl_marker"
+    } else {
+        "before_before_dl_marker_or_unknown"
+    };
+    let mut statuses = Vec::new();
+    let mut error_lines = 0;
+    let mut download_error_reported = false;
+    let mut extractor_error_reported = false;
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.trim_start().starts_with("error:") {
+            continue;
+        }
+        error_lines += 1;
+        download_error_reported |= lower.contains("unable to download video data")
+            || lower.contains("unable to download media");
+        extractor_error_reported |= lower.contains("unable to extract");
+        // Report explicit status phrases, not arbitrary numeric substrings
+        // that might be part of a URL, ID, signature, or timestamp.
+        for status in [401, 403, 429, 500, 502, 503, 504] {
+            let marker = format!("http error {status}");
+            if lower.match_indices(&marker).any(|(offset, _)| {
+                lower.as_bytes().get(offset + marker.len())
+                    .is_none_or(|byte| matches!(byte, b':' | b' ' | b')' | b'.'))
+            }) && !statuses.contains(&status) {
+                statuses.push(status);
+            }
+        }
+    }
+    serde_json::json!({
+        "phase_hint": phase,
+        "before_dl_metadata_seen": metadata_seen,
+        "before_dl_metadata_valid": metadata_valid,
+        "media_stdout_bytes": media_bytes,
+        "exit_code": code,
+        "classified_reason": format!("{reason:?}"),
+        "reported_http_statuses": statuses,
+        "download_error_reported": download_error_reported,
+        "extractor_error_reported": extractor_error_reported,
+        "stderr_error_lines": error_lines,
+    })
 }
 
 fn child_error(stderr: &[u8]) -> ProviderError {
@@ -850,6 +912,39 @@ mod tests {
         ] {
             assert_eq!(child_error(message.as_bytes()), expected);
         }
+    }
+
+    #[test]
+    fn failure_diagnostic_is_sanitized_and_phase_aware() {
+        let before = failure_diagnostic(
+            b"ERROR: HTTP Error 403: Forbidden https://private.invalid/secret?sig=abc",
+            0,
+            1,
+            ProviderError::HttpForbidden,
+        );
+        assert_eq!(before["phase_hint"], "before_before_dl_marker_or_unknown");
+        assert_eq!(before["reported_http_statuses"], json!([403]));
+        assert_eq!(before["before_dl_metadata_seen"], false);
+        assert!(!before.to_string().contains("private"));
+        let after = failure_diagnostic(
+            br#"VELOCE_META={"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120}
+ERROR: unable to download video data: HTTP Error 403: Forbidden"#,
+            0,
+            1,
+            ProviderError::HttpForbidden,
+        );
+        assert_eq!(after["phase_hint"], "after_before_dl_marker");
+        assert_eq!(after["before_dl_metadata_valid"], true);
+        assert_eq!(after["download_error_reported"], true);
+        let ambiguous = failure_diagnostic(
+            b"ERROR: unknown https://private.invalid/403",
+            1024,
+            1,
+            ProviderError::HttpForbidden,
+        );
+        assert_eq!(ambiguous["phase_hint"], "media_bytes_started");
+        assert_eq!(ambiguous["reported_http_statuses"], json!([]));
+        assert!(!ambiguous.to_string().contains("https://"));
     }
 
     #[test]

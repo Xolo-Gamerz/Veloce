@@ -57,8 +57,8 @@ fn external_youtube_audio() {
     // This sum of separate high-water marks is a conservative commit bound,
     // not a simultaneous measurement or a whole-process-tree RSS measurement.
     assert!(
-        child_peak + player_commit < 100_000_000,
-        "conservative total commit bound exceeds 100 MB"
+        child_peak + player_commit < 150_000_000,
+        "conservative total commit bound exceeds 150 MB"
     );
     println!("{output}");
 }

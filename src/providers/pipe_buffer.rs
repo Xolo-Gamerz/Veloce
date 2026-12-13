@@ -75,6 +75,10 @@ impl PipeAudioReader {
         }
     }
 
+    pub(super) fn received_bytes(&self) -> u64 {
+        self.shared.state.lock().unwrap().received
+    }
+
     pub(super) fn queued_bytes(&self) -> usize {
         self.shared.state.lock().unwrap().queue.len()
     }

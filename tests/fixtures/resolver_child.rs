@@ -27,6 +27,10 @@ fn main() {
             std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
         };
         eprintln!(r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+        if id == "RRRRRRRRRRR" {
+            eprintln!("ERROR: unable to download video data: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture");
+            std::process::exit(1);
+        }
         let fixture = if id == "KKKKKKKKKKK" {
             std::env::var_os("VELOCE_TEST_PIPE_AAC_LONG")
                 .unwrap_or_else(|| std::env::var_os("VELOCE_TEST_PIPE_AAC").unwrap())
