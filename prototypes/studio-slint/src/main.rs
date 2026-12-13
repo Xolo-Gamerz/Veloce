@@ -130,7 +130,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = state.clone();
             ui.$method(move |$($arg),*| {
                 if let Some($w) = weak.upgrade() {
-                    let mut $s = state.borrow_mut();
+                    let mut borrowed = state.borrow_mut();
+                    let $s: &mut State = &mut *borrowed;
                     $body
                     $s.refresh(&$w);
                 }
@@ -175,7 +176,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     bind!(on_create_playlist, |s,w| {
         let n = s.playlists.len() + 1;
-        if n <= 20 { s.playlists.push((format!("New playlist {n}"), vec![s.current])); }
+        let current = s.current;
+        if n <= 20 {
+            s.playlists.push((format!("New playlist {n}"), vec![current]));
+        }
         w.set_page(6);
     });
     bind!(on_play_collection, |s,w| {
