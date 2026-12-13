@@ -71,12 +71,6 @@ impl Control {
         );
     }
 
-    fn decoded(&self, milliseconds: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.decoded_ms = milliseconds;
-        state.phase = "playing";
-    }
-
     fn attach_sink(&self, sink: Arc<Sink>) {
         let mut state = self.state.lock().unwrap();
         if state.action != Action::Run {
@@ -273,17 +267,22 @@ fn play_track(
             fingerprint = (fingerprint ^ u64::from(sample.to_bits())).wrapping_mul(0x100000001b3);
         }
         {
-            let state = control.state.lock().unwrap();
+            let mut state = control.state.lock().unwrap();
+            while state.paused && state.action == Action::Run {
+                state = control.changed.wait(state).unwrap();
+            }
             if state.action != Action::Run {
                 return Ok(None);
             }
             sink.append(SamplesBuffer::new(channels, rate, samples));
-        }
-        let first = count == 0;
-        count += len as u64;
-        control.decoded((count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64);
-        if first {
-            control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":control.state.lock().unwrap().track,"rate":rate,"channels":channels}));
+            let first = count == 0;
+            count += len as u64;
+            state.decoded_ms =
+                (count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64;
+            state.phase = "playing";
+            if first {
+                control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":state.track,"rate":rate,"channels":channels}));
+            }
         }
         if device.is_none() {
             for _ in 0..len {
