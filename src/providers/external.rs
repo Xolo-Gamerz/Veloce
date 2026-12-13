@@ -92,17 +92,14 @@ impl MusicProvider for YtDlpCliResolver {
             "--js-runtimes",
         ]);
         command.arg(&self.quickjs);
-        command.args([
-            "--playlist-end",
-            "20",
-            "--print",
-            SEARCH_TEMPLATE,
-            "--",
-        ]);
+        command.args(["--playlist-end", "20", "--print", SEARCH_TEMPLATE, "--"]);
         command.arg(format!("ytsearch20:{query}"));
         let output = execute(command, TIMEOUT)?;
         let tracks = parse_catalog_lines(&output.stdout).inspect_err(|_| {
-            eprintln!("catalog_failure=invalid_metadata bytes={}", output.stdout.len());
+            eprintln!(
+                "catalog_failure=invalid_metadata bytes={}",
+                output.stdout.len()
+            );
         })?;
         self.last_peak_commit = Some(output.peak_commit);
         Ok(tracks)
