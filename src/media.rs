@@ -98,7 +98,7 @@ impl Seek for SharedRange {
 
 pub struct Prepared {
     pub reader: Box<dyn MediaInput>,
-    pub seekable: bool,
+    pub byte_len: Option<u64>,
     pub hint: Option<&'static str>,
     pub completion: Completion,
 }
@@ -166,7 +166,8 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     match entry {
         Entry::File(path) => {
             let file = std::fs::File::open(path)?;
-            if !file.metadata()?.is_file() {
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
                 return Err("media path must be a regular file".into());
             }
             let failure = Arc::new(OnceLock::new());
@@ -176,16 +177,18 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
                     cancel: token,
                     failure: failure.clone(),
                 }),
-                seekable: true,
+                byte_len: Some(metadata.len()),
                 hint: None,
                 completion: Completion::File(failure),
             })
         }
         Entry::Http(url) => {
-            let reader = Arc::new(Mutex::new(ResumableReader::open(url, token)?));
+            let source = ResumableReader::open(url, token)?;
+            let byte_len = source.byte_len();
+            let reader = Arc::new(Mutex::new(source));
             Ok(Prepared {
                 reader: Box::new(SharedRange(reader.clone())),
-                seekable: true,
+                byte_len: Some(byte_len),
                 hint: None,
                 completion: Completion::Http(reader),
             })
@@ -196,7 +199,7 @@ pub fn open(entry: &Entry, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
             attach(Cancel::Pipe(reader.clone()));
             Ok(Prepared {
                 reader: Box::new(reader),
-                seekable: false,
+                byte_len: None,
                 hint: Some("m4a"),
                 completion: Completion::External(pipe),
             })

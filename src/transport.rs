@@ -143,6 +143,10 @@ impl ResumableReader {
         Ok(reader)
     }
 
+    pub fn byte_len(&self) -> u64 {
+        self.identity.as_ref().expect("validated identity").0
+    }
+
     pub fn metrics(&self) -> Metrics {
         self.metrics
     }

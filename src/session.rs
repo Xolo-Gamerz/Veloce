@@ -217,11 +217,14 @@ struct Decoded {
 fn play_track(
     control: &Control,
     reader: Box<dyn MediaInput>,
-    seekable: bool,
+    byte_len: Option<u64>,
     hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<Decoded>> {
-    let mut builder = Decoder::builder().with_data(reader).with_seekable(seekable);
+    let mut builder = Decoder::builder().with_data(reader);
+    if let Some(byte_len) = byte_len {
+        builder = builder.with_byte_len(byte_len);
+    }
     if let Some(hint) = hint {
         builder = builder.with_hint(hint);
     }
@@ -323,11 +326,11 @@ fn run_track(
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let media::Prepared {
         reader,
-        seekable,
+        byte_len,
         hint,
         mut completion,
     } = media::open(entry, |cancel| control.attach_cancel(cancel))?;
-    let decoded = play_track(control, reader, seekable, hint, device);
+    let decoded = play_track(control, reader, byte_len, hint, device);
     if control.action() != Action::Run {
         return Ok(None);
     }
