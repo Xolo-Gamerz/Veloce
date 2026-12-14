@@ -132,9 +132,9 @@ component SongRow inherits Rectangle {
             if event.kind == PointerEventKind.cancel && root.dragging-row { root.dragging-row = false; root.drag-drop(0); }
         }
         moved => {
-            if root.reorderable && self.pressed && abs(self.mouse-y-self.pressed-y) > 18px {
+            if root.reorderable && self.pressed && abs(self.mouse-y - self.pressed-y) > 18px {
                 if !root.dragging-row { root.dragging-row = true; root.row-moved = true; root.drag-start(); }
-                root.row-delta = round((self.mouse-y-self.pressed-y)/65px);
+                root.row-delta = round((self.mouse-y - self.pressed-y)/65px);
             } else if root.dragging-row { root.row-delta = 0; }
         }
     }
