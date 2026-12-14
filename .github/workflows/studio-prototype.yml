@@ -115,6 +115,9 @@ jobs:
       - name: Test production playlist row drag and persistent order
         working-directory: prototypes/studio-slint
         run: python verify_live_drag.py
+      - name: Verify native keyboard shortcuts and text focus
+        working-directory: prototypes/studio-slint
+        run: python verify_keyboard.py
       - name: Check physical-output track transition if endpoint exists
         shell: pwsh
         run: |

@@ -61,6 +61,12 @@ fn run() -> Result<()> {
         return session::indexed_seek_smoke(&path);
     }
     #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-keyboard-probe")) {
+        let audio = args.next().ok_or("missing keyboard audio fixture")?;
+        let report = args.next().ok_or("missing keyboard report path")?;
+        return studio::keyboard_probe(audio, report);
+    }
+    #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-drag-probe")) {
         let path = args.next().ok_or("missing probe library path")?;
         return studio::drag_probe(path);
