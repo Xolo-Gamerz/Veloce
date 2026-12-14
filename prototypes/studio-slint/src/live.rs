@@ -1324,6 +1324,13 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             }
         }
     });
+    action!(on_seek_relative, |s,w,seconds| {
+        if s.list.current.is_some() {
+            let target = s.position_ms().saturating_add_signed(i64::from(seconds)*1000);
+            s.seek_to(target);
+            s.transport(&w);
+        }
+    });
     {
         let weak = ui.as_weak();
         let state = state.clone();
@@ -1366,6 +1373,7 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     let weak = ui.as_weak();
     let save_on_exit = state.clone();
     ui.show()?;
+    ui.invoke_focus_player();
     let mut media = None;
     let mut attempts = 0;
     let timer = slint::Timer::default();
@@ -1383,6 +1391,48 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     if let Some(p) = &s.playback { let snapshot = p.snapshot(); s.list = (*snapshot.list).clone(); s.snapshot = Some(snapshot); }
     s.checkpoint()?;
     s.save_library()?;
+    Ok(())
+}
+
+// Isolated native Windows test: real keyboard events exercise the exact production
+// bindings and headless audio worker; no user library or network is involved.
+pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
+    let second = PathBuf::from(&audio).with_extension("second.wav");
+    std::fs::copy(&audio,&second)?;
+    let (ui,state) = setup(vec![Entry::File(audio),Entry::File(second.into_os_string())],true)?;
+    {
+        let mut s = state.borrow_mut();
+        s.list.advance(false);
+        if let Some(item) = &mut s.list.current { item.duration_ms = Some(30_000); }
+        s.render(&ui);
+    }
+    ui.set_drawer(false);
+    ui.window().set_size(slint::LogicalSize::new(1000.0,700.0));
+    ui.show()?;
+    ui.invoke_focus_player();
+    let weak = ui.as_weak();
+    let timer = slint::Timer::default();
+    let path = PathBuf::from(report);
+    let mut last = String::new();
+    timer.start(slint::TimerMode::Repeated,Duration::from_millis(75),move || {
+        if let Some(w) = weak.upgrade() {
+            let mut s = state.borrow_mut();
+            s.poll(&w);
+            let value = serde_json::json!({
+                "playing":w.get_playing(),"position":s.position_ms(),"volume":s.volume,
+                "shuffle":s.list.shuffle,"repeat":repeat_mode(s.list.repeat),
+                "liked":w.get_liked(),"query":w.get_query().as_str(),
+                "search_focused":w.get_search_focused(),"suggestions":w.get_suggestions_open(),
+                "playlist_form":w.get_playlist_form(),"playlist_name":w.get_playlist_name().as_str(),
+                "queue":s.list.upcoming.len(),"history":s.list.history.len()
+            }).to_string();
+            if value != last {
+                let tmp = path.with_extension("tmp");
+                if std::fs::write(&tmp,&value).is_ok() && std::fs::rename(&tmp,&path).is_ok() { last = value; }
+            }
+        }
+    });
+    ui.run()?;
     Ok(())
 }
 

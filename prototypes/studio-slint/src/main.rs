@@ -186,6 +186,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if w.get_position() * s.tracks[s.current as usize].seconds as f32 > 3.0 { reset_position(&w); }
         else if let Some(id) = s.history.first().copied() { s.history.remove(0); s.select(id); reset_position(&w); }
     });
+    bind!(on_seek_relative, |s,w,seconds| {
+        let total = s.tracks[s.current as usize].seconds as f32;
+        if total > 0.0 {
+            let next = (w.get_position() + seconds as f32 / total).clamp(0.0,1.0);
+            w.set_position(next);
+            w.set_elapsed(clock((next*total).round() as i32));
+        }
+    });
     {
         let weak = ui.as_weak();
         let state = state.clone();

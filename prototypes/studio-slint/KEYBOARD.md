@@ -1,0 +1,15 @@
+# Keyboard shortcuts
+These shortcuts work in the focused Veloce window, not globally. Native Windows media keys remain handled by the existing System Media Transport Controls.
+| Key | Action |
+| --- | --- |
+| Space | Play/pause |
+| Left / Right | Seek 5 seconds |
+| Ctrl+Left / Ctrl+Right | Previous / next track |
+| Up / Down | Volume -/+ 5% (Up raises) |
+| M | Mute / restore previous volume |
+| S | Shuffle |
+| R | Cycle repeat |
+| L | Like / unlike |
+| Ctrl+K | Focus search |
+| Escape | Dismiss overlay or return focus to player |
+Playback shortcuts do not intercept text input or modal editing. Repeated key-down events do not repeatedly toggle playback or other switches. No new runtime dependencies or global keyboard hooks.

@@ -281,6 +281,7 @@ export component Studio inherits Window {
     callback toggle-like();
     callback set-history(bool);
     callback seek(float);
+    callback seek-relative(int);
     callback create-playlist();
     callback play-collection();
     callback toggle-play();
@@ -316,7 +317,22 @@ export component Studio inherits Window {
     callback shuffle-collection();
     callback back();
     callback forward();
-    public function dismiss-search() { root.suggestions-open = false; input.clear-focus(); }
+    // All keyboard shortcuts stay inside this native window. Text editing
+    // retains its normal Space, arrow, clipboard and selection behavior.
+    forward-focus: keyboard;
+    property <bool> modal-open: playlist-form > 0 || cover-dialog || playlist-picker || confirm-delete || confirm-clear || song-menu;
+    property <float> volume-before-mute: 0.72;
+    public function dismiss-search() { root.suggestions-open = false; keyboard.focus(); }
+    public function focus-player() { keyboard.focus(); }
+    public function close-popup() {
+        if root.cover-dialog { root.cover-dialog = false; }
+        else if root.playlist-form > 0 { root.playlist-form = 0; }
+        else if root.playlist-picker { root.playlist-picker = false; }
+        else if root.confirm-delete { root.confirm-delete = false; }
+        else if root.confirm-clear { root.confirm-clear = false; }
+        else if root.song-menu { root.song-menu = false; }
+        root.dismiss-search();
+    }
     public function scroll-to-top() { main-scroll.viewport-y = 0px; }
     public function new-mix() { if root.live { root.playlist-name = ""; root.playlist-description = ""; root.playlist-form = 1; } else { root.create-playlist(); } }
     property <bool> compact: self.width < (760px * Theme.ui-scale);
@@ -343,6 +359,42 @@ export component Studio inherits Window {
     property <length> home-height: crate-y+ceil((shelf.length+1)/(1.0*columns))*(tile-w+(57px * Theme.ui-scale))+(45px * Theme.ui-scale);
     property <length> song-y: page == 8 ? (228px * Theme.ui-scale) : page == 7 ? (playlist-detail ? (375px * Theme.ui-scale) : (333px * Theme.ui-scale)) : page == 4 ? (335px * Theme.ui-scale) : page == 2 ? (238px * Theme.ui-scale) : live && page == 1 && top-result.id >= 0 ? (248px * Theme.ui-scale) : live && search-page ? (160px * Theme.ui-scale) : (108px * Theme.ui-scale);
     property <length> collection-y: live && (page == 6 || search-page) ? (166px * Theme.ui-scale) : (110px * Theme.ui-scale);
+    keyboard := FocusScope {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape && (root.modal-open || root.suggestions-open || !keyboard.has-focus) {
+                root.close-popup(); accept
+            } else if !root.modal-open && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift && (event.text == "k" || event.text == "K") {
+                if !event.repeat { input.focus(); if root.live { root.query-edited(root.query); } }
+                accept
+            } else if root.modal-open || !keyboard.has-focus || event.modifiers.alt || event.modifiers.meta || event.modifiers.shift {
+                reject
+            } else if event.modifiers.control {
+                if event.text == Key.RightArrow { if !event.repeat { root.next-track(); } accept }
+                else if event.text == Key.LeftArrow { if !event.repeat { root.previous-track(); } accept }
+                else { reject }
+            } else if event.text == " " {
+                if !event.repeat { root.toggle-play(); } accept
+            } else if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.seek-relative(event.text == Key.LeftArrow ? -5 : 5); accept
+            } else if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                root.volume = max(0.0,min(1.0,root.volume + (event.text == Key.UpArrow ? 0.05 : -0.05)));
+                root.volume-changed(root.volume); accept
+            } else if event.text == "s" || event.text == "S" {
+                if !event.repeat { root.toggle-shuffle(); } accept
+            } else if event.text == "r" || event.text == "R" {
+                if !event.repeat { root.cycle-repeat(); } accept
+            } else if event.text == "l" || event.text == "L" {
+                if !event.repeat { root.toggle-like(); } accept
+            } else if event.text == "m" || event.text == "M" {
+                if !event.repeat {
+                    if root.volume > 0 { root.volume-before-mute = root.volume; root.volume = 0; }
+                    else { root.volume = root.volume-before-mute; }
+                    root.volume-changed(root.volume);
+                }
+                accept
+            } else { reject }
+        }
     // Native SIDECAR shell: explicit positions prevent Slint's implicit centering.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: (58px * Theme.ui-scale); background: Theme.rail;
         Rectangle { x: 0px; y: (57px * Theme.ui-scale); width: parent.width; height: (1px * Theme.ui-scale); background: Theme.line; }
@@ -387,7 +439,7 @@ export component Studio inherits Window {
                     Cover { x: (9px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (33px * Theme.ui-scale); height: (33px * Theme.ui-scale); art: c.art; photo: c.cover; has-photo: c.has-cover; border-radius: (7px * Theme.ui-scale); }
                     if !root.compact: Label { x: (51px * Theme.ui-scale); y: (4px * Theme.ui-scale); width: parent.width - (59px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: c.title; font-size: (12px * Theme.ui-scale); font-weight: 600; }
                     if !root.compact: Label { x: (51px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (59px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: c.subtitle; font-size: (10px * Theme.ui-scale); color: Theme.muted; }
-                    shortcut-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.open-shortcut(c.id); } }
+                    shortcut-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.dismiss-search(); root.open-shortcut(c.id); } }
                 }
                 Nav { x: (10px * Theme.ui-scale); y: root.shortcut-y+(24px * Theme.ui-scale)+root.shortcuts.length*(48px * Theme.ui-scale); width: parent.width - (20px * Theme.ui-scale); label: "New mix"; glyph: @image-url("assets/plus.svg"); compact: root.compact; clicked => { root.new-mix(); } }
                 if !root.compact: Kicker { x: (21px * Theme.ui-scale); y: root.session-y; width: parent.width - (36px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "03 / S E S S I O N"; font-size: (9px * Theme.ui-scale); }
@@ -428,11 +480,11 @@ export component Studio inherits Window {
             if root.home: Label { x: 0px; y: root.rewind-y - (34px * Theme.ui-scale); width: parent.width - (120px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: "Rewind"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
             if root.home: Nav { x: parent.width - (125px * Theme.ui-scale); y: root.rewind-y - (38px * Theme.ui-scale); width: (125px * Theme.ui-scale); height: (32px * Theme.ui-scale); label: "Full history"; glyph: @image-url("assets/forward.svg"); clicked => { root.dismiss-search(); root.navigate(3); } }
             if root.home && root.picks.length == 0: EmptyState { x: 0px; y: root.rewind-y; width: parent.width; glyph: @image-url("assets/history.svg"); title: "Nothing in rotation yet"; subtitle: "Your recently played and liked music will appear here."; }
-            for t[i] in (root.home ? root.picks : []): RewindCard { x: mod(i,root.rewind-cols)*(root.rewind-w+(8px * Theme.ui-scale)); y: root.rewind-y+floor(i/(1.0*root.rewind-cols))*(59px * Theme.ui-scale); width: root.rewind-w; song: t; clicked => { root.select-track(t.id); } }
+            for t[i] in (root.home ? root.picks : []): RewindCard { x: mod(i,root.rewind-cols)*(root.rewind-w+(8px * Theme.ui-scale)); y: root.rewind-y+floor(i/(1.0*root.rewind-cols))*(59px * Theme.ui-scale); width: root.rewind-w; song: t; clicked => { root.dismiss-search(); root.select-track(t.id); } }
             if root.home: Kicker { x: 0px; y: root.crate-y - (52px * Theme.ui-scale); width: parent.width; height: (16px * Theme.ui-scale); text: "04 / T H E  R E C O R D  C R A T E"; }
             if root.home: Label { x: 0px; y: root.crate-y - (34px * Theme.ui-scale); width: parent.width - (140px * Theme.ui-scale); height: (28px * Theme.ui-scale); text: "Yours to keep"; font-size: (20px * Theme.ui-scale); font-weight: 650; }
             if root.home: Nav { x: parent.width - (140px * Theme.ui-scale); y: root.crate-y - (38px * Theme.ui-scale); width: (140px * Theme.ui-scale); height: (32px * Theme.ui-scale); label: "Open playlists"; glyph: @image-url("assets/forward.svg"); clicked => { root.dismiss-search(); root.navigate(6); } }
-            for c[i] in (root.home ? root.shelf : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.crate-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: "MIX"; clicked => { root.open-shelf(c.id); } }
+            for c[i] in (root.home ? root.shelf : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.crate-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: "MIX"; clicked => { root.dismiss-search(); root.open-shelf(c.id); } }
             if root.home: Rectangle { x: mod(root.shelf.length,root.columns)*(root.tile-w+(10px * Theme.ui-scale))+(6px * Theme.ui-scale); y: root.crate-y+floor(root.shelf.length/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale))+(6px * Theme.ui-scale); width: root.tile-w - (22px * Theme.ui-scale); height: root.tile-w - (22px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); border-width: (1px * Theme.ui-scale); border-color: Theme.line; background: Theme.panel;
                 Image { x: (parent.width - (25px * Theme.ui-scale))/2; y: parent.height/2 - (29px * Theme.ui-scale); width: (25px * Theme.ui-scale); height: (25px * Theme.ui-scale); source: @image-url("assets/plus.svg"); colorize: Theme.accent; }
                 Label { x: (5px * Theme.ui-scale); y: parent.height/2+(1px * Theme.ui-scale); width: parent.width - (10px * Theme.ui-scale); height: (23px * Theme.ui-scale); text: "Start a new mix"; horizontal-alignment: center; font-size: (13px * Theme.ui-scale); font-weight: 600; }
@@ -445,10 +497,10 @@ export component Studio inherits Window {
                 Kicker { x: parent.focus-w+(25px * Theme.ui-scale); y: (90px * Theme.ui-scale); width: parent.width - self.x; height: (18px * Theme.ui-scale); color: Theme.accent; text: root.playing ? "● ON AIR / FOCUS" : "● PAUSED / FOCUS"; }
                 Label { x: parent.focus-w+(25px * Theme.ui-scale); y: (119px * Theme.ui-scale); width: parent.width - self.x; height: (64px * Theme.ui-scale); text: root.current.title; font-size: (36px * Theme.ui-scale); font-weight: 700; }
                 Label { x: parent.focus-w+(25px * Theme.ui-scale); y: (187px * Theme.ui-scale); width: parent.width - self.x; height: (26px * Theme.ui-scale); text: root.current.artist; color: Theme.muted; }
-                IconButton { x: parent.focus-w+(25px * Theme.ui-scale); y: (226px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.toggle-like(); } }
+                IconButton { x: parent.focus-w+(25px * Theme.ui-scale); y: (226px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.dismiss-search(); root.toggle-like(); } }
                 if root.current.id >= 0: Primary { x: parent.focus-w+(70px * Theme.ui-scale); y: (225px * Theme.ui-scale); width: (145px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Add to playlist"; clicked => { root.choose-playlist(root.current.id); } }
                 Kicker { x: parent.focus-w+(25px * Theme.ui-scale); y: (290px * Theme.ui-scale); width: parent.width - self.x; height: (18px * Theme.ui-scale); text: "UP NEXT"; }
-                if root.next-song.id >= 0: RewindCard { x: parent.focus-w+(25px * Theme.ui-scale); y: (315px * Theme.ui-scale); width: parent.width - self.x; song: root.next-song; clicked => { root.select-track(root.next-song.id); } }
+                if root.next-song.id >= 0: RewindCard { x: parent.focus-w+(25px * Theme.ui-scale); y: (315px * Theme.ui-scale); width: parent.width - self.x; song: root.next-song; clicked => { root.dismiss-search(); root.select-track(root.next-song.id); } }
             }
             if root.page == 4 || root.page == 7: Rectangle { x: 0px; y: 0px; width: parent.width; height: (190px * Theme.ui-scale); border-radius: (15px * Theme.ui-scale); background: #25232c; border-width: (1px * Theme.ui-scale); border-color: #3b3743;
                 property <length> cover-w: min((150px * Theme.ui-scale),max((90px * Theme.ui-scale),parent.width*0.25));
@@ -469,9 +521,9 @@ export component Studio inherits Window {
                 Kicker { x: (76px * Theme.ui-scale); y: (8px * Theme.ui-scale); width: parent.width - (130px * Theme.ui-scale); height: (16px * Theme.ui-scale); text: "NOW PLAYING"; }
                 Label { x: (76px * Theme.ui-scale); y: (27px * Theme.ui-scale); width: parent.width - (130px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: root.current.title; font-size: (15px * Theme.ui-scale); font-weight: 600; }
                 Label { x: (76px * Theme.ui-scale); y: (50px * Theme.ui-scale); width: parent.width - (130px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: root.current.artist; font-size: (12px * Theme.ui-scale); color: Theme.muted; }
-                IconButton { x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.toggle-play(); } }
+                IconButton { x: parent.width - (48px * Theme.ui-scale); y: (20px * Theme.ui-scale); width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
             }
-            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; clicked => { root.select-collection(c.id); } }
+            for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+(10px * Theme.ui-scale)); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+(57px * Theme.ui-scale)); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; spine: root.page == 12 ? "ARTIST" : root.page == 5 || root.page == 9 ? "ALBUM" : "PLAYLIST"; clicked => { root.dismiss-search(); root.select-collection(c.id); } }
             if root.collection-grid && root.collections.length == 0: EmptyState { x: 0px; y: root.collection-y; width: parent.width; glyph: root.page == 6 ? @image-url("assets/playlist.svg") : @image-url("assets/disc.svg"); title: root.search-page ? "No collections to display" : root.page == 6 ? "No playlists yet" : "No albums yet"; subtitle: root.search-page ? "Enter a search or wait for results." : root.page == 6 ? "Create a playlist above to organize your favourite songs." : "Search for music to discover albums."; }
             for tab[i] in (root.live && root.search-page ? ["Songs","Albums","Playlists","Artists"] : []): Rectangle { x: i*(104px * Theme.ui-scale); y: (80px * Theme.ui-scale); width: (96px * Theme.ui-scale); height: (36px * Theme.ui-scale); border-radius: (18px * Theme.ui-scale); background: (i == 0 && root.page == 1) || (i == 1 && root.page == 9) || (i == 2 && root.page == 10) || (i == 3 && root.page == 12) ? Theme.selection : Theme.panel;
                 Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: tab; horizontal-alignment: center; }
@@ -486,7 +538,7 @@ export component Studio inherits Window {
             }
             if root.live && root.page == 1 && root.top-result.id >= 0: Rectangle { x: 0px; y: (125px * Theme.ui-scale); width: parent.width; height: (84px * Theme.ui-scale); background: Theme.panel; border-radius: (10px * Theme.ui-scale); border-color: Theme.line; border-width: (1px * Theme.ui-scale);
                 Kicker { x: (12px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "TOP SONG RESULT"; color: Theme.accent; }
-                RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; clicked => { root.select-track(root.top-result.id); } }
+                RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; clicked => { root.dismiss-search(); root.select-track(root.top-result.id); } }
             }
             if root.live && root.page == 1 && root.can-expand-search: Nav { x: 0px; y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (34px * Theme.ui-scale); label: "More results"; glyph: @image-url("assets/down.svg"); clicked => { root.expand-search(); } }
             if root.live && (root.page == 1 || root.page == 2 || root.page == 7 || root.page == 8) && root.library-pages > 1: Rectangle { x: parent.width - (192px * Theme.ui-scale); y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (192px * Theme.ui-scale); height: (34px * Theme.ui-scale); background: Theme.bg;
@@ -499,8 +551,8 @@ export component Studio inherits Window {
                 IconButton { x: (116px * Theme.ui-scale); y: 0px; glyph: @image-url("assets/prev.svg"); clicked => { root.library-step(-1); } }
                 IconButton { x: (156px * Theme.ui-scale); y: 0px; glyph: @image-url("assets/next.svg"); clicked => { root.library-step(1); } }
             }
-            if root.page == 7: Primary { x: 0px; y: (205px * Theme.ui-scale); label: "Play all"; clicked => { root.play-collection(); } }
-            if root.page == 7: IconButton { x: (106px * Theme.ui-scale); y: (208px * Theme.ui-scale); glyph: @image-url("assets/shuffle.svg"); clicked => { root.shuffle-collection(); } }
+            if root.page == 7: Primary { x: 0px; y: (205px * Theme.ui-scale); label: "Play all"; clicked => { root.dismiss-search(); root.play-collection(); } }
+            if root.page == 7: IconButton { x: (106px * Theme.ui-scale); y: (208px * Theme.ui-scale); glyph: @image-url("assets/shuffle.svg"); clicked => { root.dismiss-search(); root.shuffle-collection(); } }
             if root.live && root.page == 7 && root.remote-detail && !root.artist-detail: Primary { x: (146px * Theme.ui-scale); y: (205px * Theme.ui-scale); width: (162px * Theme.ui-scale); glyph: root.collection-saved ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); label: root.collection-saved ? "Unsave" : "Save collection"; clicked => { root.save-collection(); } }
             if root.live && root.page == 7 && root.remote-detail && !root.artist-detail: Primary { x: (318px * Theme.ui-scale); y: (205px * Theme.ui-scale); width: (152px * Theme.ui-scale); glyph: @image-url("assets/playlist.svg"); label: "Copy as mix"; clicked => { root.copy-collection(); } }
             if root.live && (root.page == 4 || root.page == 7): Rectangle { x: 0px; y: root.song-y - (78px * Theme.ui-scale); width: parent.width; height: (39px * Theme.ui-scale); border-radius: (9px * Theme.ui-scale); background: Theme.panel; border-width: (1px * Theme.ui-scale); border-color: Theme.line;
@@ -581,13 +633,13 @@ export component Studio inherits Window {
         Kicker { x: (78px * Theme.ui-scale); y: (30px * Theme.ui-scale); width: max(0px,parent.left-w - (130px * Theme.ui-scale)); height: (14px * Theme.ui-scale); font-size: (8px * Theme.ui-scale); text: root.playing ? "NOW PLAYING" : "PAUSED"; }
         Label { x: (78px * Theme.ui-scale); y: (45px * Theme.ui-scale); width: max(0px,parent.left-w - (130px * Theme.ui-scale)); height: (21px * Theme.ui-scale); text: root.current.title; font-size: (14px * Theme.ui-scale); font-weight: 600; }
         Label { x: (78px * Theme.ui-scale); y: (65px * Theme.ui-scale); width: max(0px,parent.left-w - (130px * Theme.ui-scale)); height: (18px * Theme.ui-scale); text: root.current.artist; font-size: (11px * Theme.ui-scale); color: Theme.muted; }
-        IconButton { x: parent.left-w - (47px * Theme.ui-scale); y: (39px * Theme.ui-scale); width: (36px * Theme.ui-scale); height: (36px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.toggle-like(); } }
+        IconButton { x: parent.left-w - (47px * Theme.ui-scale); y: (39px * Theme.ui-scale); width: (36px * Theme.ui-scale); height: (36px * Theme.ui-scale); glyph: @image-url("assets/heart.svg"); heart: true; active: root.liked; clicked => { root.dismiss-search(); root.toggle-like(); } }
         HorizontalLayout { x: (parent.width - parent.center-w)/2; y: (38px * Theme.ui-scale); width: parent.center-w; height: (38px * Theme.ui-scale); alignment: center; spacing: (9px * Theme.ui-scale);
-            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/shuffle.svg"); active: root.shuffle; clicked => { root.toggle-shuffle(); } }
-            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/prev.svg"); clicked => { root.previous-track(); } }
-            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.toggle-play(); } }
-            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/next.svg"); clicked => { root.next-track(); } }
-            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: root.repeat-mode == 2 ? @image-url("assets/repeat-one.svg") : @image-url("assets/repeat.svg"); active: root.repeat-mode > 0; clicked => { root.cycle-repeat(); } }
+            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/shuffle.svg"); active: root.shuffle; clicked => { root.dismiss-search(); root.toggle-shuffle(); } }
+            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/prev.svg"); clicked => { root.dismiss-search(); root.previous-track(); } }
+            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); primary: true; glyph: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); clicked => { root.dismiss-search(); root.toggle-play(); } }
+            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: @image-url("assets/next.svg"); clicked => { root.dismiss-search(); root.next-track(); } }
+            IconButton { width: (38px * Theme.ui-scale); height: (38px * Theme.ui-scale); glyph-size: (20px * Theme.ui-scale); glyph: root.repeat-mode == 2 ? @image-url("assets/repeat-one.svg") : @image-url("assets/repeat.svg"); active: root.repeat-mode > 0; clicked => { root.dismiss-search(); root.cycle-repeat(); } }
         }
         if root.width >= (1120px * Theme.ui-scale): Kicker { x: parent.width - (310px * Theme.ui-scale); y: (37px * Theme.ui-scale); width: (110px * Theme.ui-scale); height: (14px * Theme.ui-scale); text: "NEXT"; font-size: (9px * Theme.ui-scale); }
         if root.width >= (1120px * Theme.ui-scale): Label { x: parent.width - (310px * Theme.ui-scale); y: (53px * Theme.ui-scale); width: (110px * Theme.ui-scale); height: (22px * Theme.ui-scale); text: root.next-song.id < 0 ? "End of queue" : root.next-song.title; font-size: (12px * Theme.ui-scale); }
@@ -688,4 +740,5 @@ export component Studio inherits Window {
         }
     }
     if root.notice != "": Rectangle { x: (parent.width - (260px * Theme.ui-scale))/2; y: parent.height - (150px * Theme.ui-scale); width: (260px * Theme.ui-scale); height: (34px * Theme.ui-scale); background: Theme.selection; border-radius: (12px * Theme.ui-scale); Label { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: center; text: root.notice; font-size: (12px * Theme.ui-scale); } }
+    }
 }
