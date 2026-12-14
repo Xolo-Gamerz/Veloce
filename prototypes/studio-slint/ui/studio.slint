@@ -235,7 +235,7 @@ component Kicker inherits Label {
 export component Studio inherits Window {
     title: root.live ? "Sondle" : "Sondle preview";
     icon: @image-url("assets/sondle.svg");
-    preferred-width: (1240px * Theme.ui-scale); preferred-height: (780px * Theme.ui-scale);
+    preferred-width: (1240px * Theme.ui-scale); preferred-height: (root.live ? 700px : 780px) * Theme.ui-scale;
     min-width: (760px * Theme.ui-scale); min-height: (540px * Theme.ui-scale);
     background: Theme.bg; default-font-family: "Segoe UI"; default-font-size: (14px * Theme.ui-scale);
     in-out property <int> page: 0;
@@ -397,6 +397,7 @@ export component Studio inherits Window {
     property <length> main-pad: compact ? (14px * Theme.ui-scale) : self.width <= (900px * Theme.ui-scale) ? (18px * Theme.ui-scale) : (24px * Theme.ui-scale);
     property <length> shortcut-y: (303px * Theme.ui-scale);
     property <length> session-y: shortcut-y+shortcuts.length*(48px * Theme.ui-scale)+(68px * Theme.ui-scale);
+    property <int> visible-song-count: root.live ? root.song-total : root.songs.length;
     property <bool> home: page == 0;
     property <bool> collection-grid: page == 5 || page == 6 || page == 9 || page == 10 || page == 12;
     property <bool> search-page: page == 13 || page == 1 || page == 9 || page == 10 || page == 12;
@@ -669,10 +670,10 @@ export component Studio inherits Window {
             if !root.collection-grid && !root.home && root.page != 11 && !(root.live && root.page == 4 && root.sort-mode == 0 && root.library-filter == ""): Label { x: 0px; y: root.song-y - (26px * Theme.ui-scale); width: parent.width - (100px * Theme.ui-scale); height: (30px * Theme.ui-scale); text: root.list-title; font-size: (20px * Theme.ui-scale); font-weight: 600; visible: root.page != 7; }
             if root.live && root.page == 2: Nav { x: 0px; y: (170px * Theme.ui-scale); width: (210px * Theme.ui-scale); height: (32px * Theme.ui-scale); glyph: @image-url("assets/repeat.svg"); label: root.autoplay ? "Library autoplay: on" : "Library autoplay: off"; active: root.autoplay; clicked => { root.toggle-autoplay(); } }
             if root.page == 2: IconButton { label: "Clear queue"; x: parent.width - (40px * Theme.ui-scale); y: (10px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); clicked => { root.confirm-clear = true; } }
-            if !root.collection-grid && !root.home && root.page != 11: Label { x: parent.width - (100px * Theme.ui-scale); y: root.song-y - (26px * Theme.ui-scale); width: (100px * Theme.ui-scale); height: (25px * Theme.ui-scale); text: "\{root.live ? root.song-total : root.songs.length} songs"; color: Theme.muted; font-size: (12px * Theme.ui-scale); horizontal-alignment: right; }
+            if !root.collection-grid && !root.home && root.page != 11: Label { x: parent.width - (100px * Theme.ui-scale); y: root.song-y - (26px * Theme.ui-scale); width: (100px * Theme.ui-scale); height: (25px * Theme.ui-scale); text: root.visible-song-count == 1 ? "1 song" : "\{root.visible-song-count} songs"; color: Theme.muted; font-size: (12px * Theme.ui-scale); horizontal-alignment: right; }
             for t[i] in (!root.collection-grid && !root.home && root.page != 11 ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*(65px * Theme.ui-scale); width: parent.width; song: t; number: i+1+root.library-page*40; selected: t.id == root.current.id; reorderable: root.live && (root.page == 2 || root.page == 8 || ((root.page == 4 || (root.page == 7 && (root.playlist-detail || (root.remote-detail && !root.artist-detail)))) && root.sort-mode == 0 && root.library-filter == "")); drag-start => { root.reordering = true; } drag-drop(delta) => { root.reordering = false; root.reorder-track(t.id,delta); } remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } more-action => { root.menu-from-queue = false; root.menu-track = t; root.song-menu = true; } select => { if root.live && (root.page == 2 || root.page == 8) { root.select-queued(t.id); } else { root.select-track(t.id); } } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
             if !root.collection-grid && !root.home && root.page != 11 && root.songs.length == 0: EmptyState { x: 0px; y: root.song-y+(10px * Theme.ui-scale); width: parent.width; glyph: @image-url("assets/history.svg"); title: root.page == 3 ? "No listening history yet" : root.page == 2 || root.page == 8 ? "The queue is empty" : root.page == 13 ? "Search your library" : root.page == 1 ? "Search for music" : root.library-filter != "" ? "No matching songs" : "No songs here yet";
-                subtitle: root.page == 3 ? "Songs you play will appear here." : root.page == 4 && root.library-filter == "" ? "Select the heart on a song to save it." : root.page == 8 ? "Enter a file path or audio URL above." : root.page == 13 ? "Try a title or artist from your saved music." : root.page == 1 ? "Try a song, artist or album in the search bar." : root.library-filter != "" ? "Try a shorter filter." : "Use a song’s menu to add it here."; }
+                subtitle: root.page == 3 ? "Songs you play will appear here." : root.page == 4 && root.library-filter == "" ? "Select the heart on a song to save it." : root.page == 8 ? "Browse for a file or paste an audio URL above." : root.page == 13 ? "Try a title or artist from your saved music." : root.page == 1 ? "Try a song, artist or album in the search bar." : root.library-filter != "" ? "Try a shorter filter." : "Use a song’s menu to add it here."; }
         }
     }
     // SIDECAR: compact current-track strip, independently scrolling lineup.
