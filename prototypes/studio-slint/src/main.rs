@@ -236,6 +236,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let height = args.get(5).and_then(|s| s.parse::<f32>().ok()).unwrap_or(780.0);
         ui.set_page(page);
         state.borrow().refresh(&ui);
+        if args.get(6).is_some_and(|arg| arg == "empty-live") {
+            ui.set_live(true);
+            ui.set_picks(ModelRc::new(VecModel::<Track>::default()));
+            ui.set_songs(ModelRc::new(VecModel::<Track>::default()));
+            ui.set_collections(ModelRc::new(VecModel::<Collection>::default()));
+        }
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let path = args.get(2).cloned().unwrap_or_else(|| "studio.ppm".into());
         let weak = ui.as_weak();

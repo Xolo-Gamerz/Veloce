@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'prototypes/studio-slint/**'
+      - 'src/playlist.rs'
       - '.github/workflows/studio-prototype.yml'
   workflow_dispatch:
 permissions:
@@ -42,6 +43,10 @@ jobs:
           New-Item -ItemType Directory -Force snapshots | Out-Null
           foreach ($spec in @(@("home",0,1240,780),@("search",1,1240,780),@("albums",5,1240,780),@("playlists",6,1240,780),@("narrow",0,820,600))) {
             & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($spec in @(@("empty-home",0),@("empty-playlists",6))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] 1240 780 empty-live
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python -m pip install pillow

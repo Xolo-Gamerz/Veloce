@@ -167,11 +167,18 @@ impl Playlist {
     }
 
     pub fn advance(&mut self, natural: bool) -> bool {
-        if natural && self.repeat == Repeat::One && self.current.is_some() {
+        if natural
+            && self.current.is_some()
+            && (self.repeat == Repeat::One
+                || (self.repeat == Repeat::All && self.upcoming.is_empty()))
+        {
             return true;
         }
         if let Some(old) = self.current.take() {
-            if self.repeat == Repeat::All && self.enrolled && self.upcoming.len() < LIMIT {
+            if self.repeat == Repeat::All
+                && (self.enrolled || natural)
+                && self.upcoming.len() < LIMIT
+            {
                 self.upcoming.push_back(old.clone());
             }
             self.remember(old);
@@ -239,8 +246,33 @@ mod tests {
         assert_eq!(p.upcoming.len(), 0);
         assert_eq!(p.current.as_ref().unwrap().entry, item("BBBBBBBBBBB").entry);
         assert!(p.play_now(item("CCCCCCCCCCC")));
-        assert!(!p.advance(true));
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, item("CCCCCCCCCCC").entry);
         assert!(p.upcoming.is_empty());
+        p.repeat = Repeat::Off;
+        assert!(!p.advance(true));
+    }
+
+    #[test]
+    fn repeat_all_includes_directly_selected_track_without_duplicates() {
+        let mut p = Playlist::default();
+        assert!(p.play_now(item("AAAAAAAAAAA")));
+        p.repeat = Repeat::All;
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, item("AAAAAAAAAAA").entry);
+        assert!(p.upcoming.is_empty());
+        assert!(p.add(item("BBBBBBBBBBB")));
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, item("BBBBBBBBBBB").entry);
+        assert_eq!(p.upcoming.len(), 1);
+        assert_eq!(p.upcoming[0].entry, item("AAAAAAAAAAA").entry);
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, item("AAAAAAAAAAA").entry);
+        assert_eq!(p.upcoming.len(), 1);
+        p.repeat = Repeat::One;
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, item("AAAAAAAAAAA").entry);
+        assert_eq!(p.upcoming.len(), 1);
     }
 
     #[test]

@@ -502,7 +502,14 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_next_track, |s,w| { s.command(PlaybackCommand::Next); s.seek_pending = None; });
     action!(on_previous_track, |s,w| { s.command(PlaybackCommand::Previous); s.seek_pending = None; });
     action!(on_toggle_shuffle, |s,w| { s.edit(false, |l| { l.shuffle = !l.shuffle; true }); });
-    action!(on_cycle_repeat, |s,w| { s.edit(false, |l| { l.repeat = l.repeat.cycle(); true }); });
+    action!(on_cycle_repeat, |s,w| {
+        if s.edit(false, |l| { l.repeat = l.repeat.cycle(); true }) {
+            let label = s.list.repeat.label();
+            s.notice(&w, label);
+        } else {
+            s.notice(&w, "Playback is finishing; try again");
+        }
+    });
     action!(on_set_history, |s,w,value| { w.set_history_tab(value); });
     action!(on_toggle_like, |s,w| {
         if let Some(item) = s.list.current.clone() {
@@ -635,26 +642,45 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.set_playlist_name("Fixture playlist".into());
     ui.invoke_create_playlist();
     assert_eq!(ui.get_collections().row_count(), 1);
-    ui.invoke_open_source(path.to_string_lossy().into_owned().into(), false);
-    ui.invoke_navigate(2);
-    let id = ui.get_songs().row_data(0).unwrap().id;
-    ui.invoke_select_track(id);
+    ui.invoke_cycle_repeat();
+    assert_eq!(ui.get_repeat_mode(), 1);
+    ui.invoke_open_source(path.to_string_lossy().into_owned().into(), true);
     let started = Instant::now();
+    let mut near_end = false;
+    let mut loops = 0;
     loop {
         state.borrow_mut().poll(&ui);
-        let s = state.borrow();
-        match s.snapshot.as_ref().map(|snap| &snap.phase) {
-            Some(PlaybackPhase::Finished) => {
-                assert!(s.list.history.iter().any(|i| matches!(&i.entry, Entry::File(_))));
-                break;
+        let mut restart = false;
+        {
+            let s = state.borrow();
+            match s.snapshot.as_ref().map(|snap| &snap.phase) {
+                Some(PlaybackPhase::Finished) => {
+                    assert_eq!(loops, 2, "repeat stopped before both modes replayed");
+                    assert!(s.list.history.iter().any(|i| matches!(&i.entry, Entry::File(_))));
+                    break;
+                }
+                Some(PlaybackPhase::Failed(reason)) => return Err(format!("native audio: {reason}").into()),
+                _ => {}
             }
-            Some(PlaybackPhase::Failed(reason)) => return Err(format!("native audio: {reason}").into()),
-            _ => {}
+            if let Some(snap) = &s.snapshot {
+                if near_end && snap.decoded_ms < 1000 && s.list.current.is_some() {
+                    restart = true;
+                    near_end = false;
+                    assert!(s.list.upcoming.is_empty());
+                } else if snap.decoded_ms >= 2250 {
+                    near_end = true;
+                }
+            }
         }
-        drop(s);
-        if started.elapsed() > Duration::from_secs(10) { return Err("local audio fixture timed out".into()); }
+        if restart && loops < 2 {
+            loops += 1;
+            ui.invoke_cycle_repeat();
+            assert_eq!(ui.get_repeat_mode(), if loops == 1 { 2 } else { 0 });
+        }
+        if started.elapsed() > Duration::from_secs(15) { return Err("repeat/local audio fixture timed out".into()); }
         std::thread::sleep(Duration::from_millis(20));
     }
+    println!("studio_repeat_all_one_off=PASS");
     println!("studio_real_catalog_queue_audio=PASS");
     println!("studio_memory={}", crate::windows::snapshot()?);
     Ok(())
