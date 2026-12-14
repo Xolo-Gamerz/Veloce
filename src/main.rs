@@ -449,7 +449,10 @@ fn run() -> Result<()> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("veloce {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "veloce {}",
+                option_env!("VELOCE_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+            );
             return Ok(());
         }
         Some("device-smoke") => {

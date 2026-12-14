@@ -1,0 +1,5 @@
+Veloce installs separate upstream tools directly from their official release pages with SHA-256 verification.
+yt-dlp 2026.12.06: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06
+The upstream PyInstaller executable is GPLv3+. License/source information: https://github.com/yt-dlp/yt-dlp
+QuickJS-NG v0.18.0: https://github.com/quickjs-ng/quickjs/releases/tag/v0.18.0 (MIT).
+No FFmpeg or system PATH changes are needed for the native AAC/M4A playback path.

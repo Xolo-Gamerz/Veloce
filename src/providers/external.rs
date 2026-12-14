@@ -48,9 +48,16 @@ pub struct YtDlpCliResolver {
     pub last_duration_secs: Option<f64>,
 }
 
+fn adjacent_tool(name: &str) -> Option<OsString> {
+    let path = std::env::current_exe().ok()?.parent()?.join(name);
+    path.is_file().then(|| path.into_os_string())
+}
+
 impl YtDlpCliResolver {
     pub fn from_env() -> Self {
-        let quickjs = match std::env::var_os("VELOCE_QUICKJS") {
+        let quickjs = match std::env::var_os("VELOCE_QUICKJS")
+            .or_else(|| adjacent_tool("qjs.exe"))
+        {
             Some(path) => {
                 let mut arg = OsString::from("quickjs:");
                 arg.push(path);
@@ -60,6 +67,7 @@ impl YtDlpCliResolver {
         };
         Self {
             program: std::env::var_os("VELOCE_YT_DLP")
+                .or_else(|| adjacent_tool("yt-dlp.exe"))
                 .unwrap_or_else(|| OsString::from("yt-dlp.exe")),
             quickjs,
             last_peak_commit: None,
