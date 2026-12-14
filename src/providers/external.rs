@@ -55,8 +55,7 @@ fn adjacent_tool(name: &str) -> Option<OsString> {
 
 impl YtDlpCliResolver {
     pub fn from_env() -> Self {
-        let quickjs = match std::env::var_os("VELOCE_QUICKJS")
-            .or_else(|| adjacent_tool("qjs.exe"))
+        let quickjs = match std::env::var_os("VELOCE_QUICKJS").or_else(|| adjacent_tool("qjs.exe"))
         {
             Some(path) => {
                 let mut arg = OsString::from("quickjs:");

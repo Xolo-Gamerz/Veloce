@@ -5,12 +5,24 @@ $version = '0.1.0'
 if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)$') { $version = $Matches[1] }
 $exeVersion = & ./veloce.exe --version
 if ($LASTEXITCODE -ne 0 -or "$exeVersion" -ne "veloce $version") { throw "Version mismatch: $exeVersion != $version" }
-$iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-if (!(Test-Path $iscc)) {
+function Find-Iscc {
+    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        foreach ($major in @(6,7)) {
+            $candidate = Join-Path $base "Inno Setup $major\ISCC.exe"
+            if (Test-Path $candidate) { return $candidate }
+        }
+    }
+    return $null
+}
+$iscc = Find-Iscc
+if (!$iscc) {
     choco install innosetup --yes --no-progress
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+    $iscc = Find-Iscc
 }
-if (!(Test-Path $iscc)) { throw 'ISCC unavailable' }
+if (!$iscc) { throw 'ISCC unavailable' }
 & $iscc "/DAppVersion=$version" packaging/veloce.iss
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
 $setup = Resolve-Path packaging/dist/VeloceSetup.exe

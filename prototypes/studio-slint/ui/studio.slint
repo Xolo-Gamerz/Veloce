@@ -411,8 +411,8 @@ export component Studio inherits Window {
     // Native SIDECAR shell: explicit positions prevent Slint's implicit centering.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: (58px * Theme.ui-scale); background: Theme.rail;
         Rectangle { x: 0px; y: (57px * Theme.ui-scale); width: parent.width; height: (1px * Theme.ui-scale); background: Theme.line; }
-        Rectangle { x: (17px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: Theme.accent;
-            Image { x: (5px * Theme.ui-scale); y: (5px * Theme.ui-scale); width: (20px * Theme.ui-scale); height: (20px * Theme.ui-scale); source: root.live ? @image-url("assets/veloce.svg") : @image-url("assets/wave.svg"); colorize: root.live ? transparent : Theme.on-accent; }
+        Rectangle { x: (17px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: root.live ? transparent : Theme.accent;
+            Image { x: root.live ? 0px : (5px * Theme.ui-scale); y: root.live ? 0px : (5px * Theme.ui-scale); width: root.live ? parent.width : (20px * Theme.ui-scale); height: root.live ? parent.height : (20px * Theme.ui-scale); source: root.live ? @image-url("assets/veloce.svg") : @image-url("assets/wave.svg"); colorize: root.live ? transparent : Theme.on-accent; }
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.dismiss-search(); root.navigate(0); } }
         }
         Label { x: (57px * Theme.ui-scale); y: 0px; width: (122px * Theme.ui-scale); height: (36px * Theme.ui-scale); text: "veloce."; font-size: (23px * Theme.ui-scale); font-weight: 700; visible: !root.compact; }
