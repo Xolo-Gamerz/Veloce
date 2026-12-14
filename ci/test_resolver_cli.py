@@ -17,6 +17,16 @@ def main():
     helper = Path(sys.argv[2]).resolve()
     env = dict(os.environ, VELOCE_YT_DLP=str(helper))
     env.pop('VELOCE_PIPE_KIB', None)
+    env.pop('SONDLE_YT_DLP', None)
+    env.pop('SONDLE_QUICKJS', None)
+    env.pop('VELOCE_QUICKJS', None)
+    probe = subprocess.run(
+        [binary, "resolver-version"],
+        env=dict(env, SONDLE_YT_DLP=str(helper), VELOCE_YT_DLP="missing.exe"),
+        capture_output=True, text=True, check=True, timeout=15,
+    )
+    assert probe.stdout.strip() == "yt-dlp 2026.12.12", probe
+    assert not probe.stderr, probe
 
     def run(track, expected, error=None, program=None):
         selected = dict(env)
