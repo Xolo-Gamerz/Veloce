@@ -98,8 +98,59 @@ fn rejects_short_body() {
         &["206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 2\r\n\r\nab"],
         &["bytes=0-65535"],
     );
-    assert!(RangeReader::open(&url).is_err());
+    let error = RangeReader::open(&url).err().unwrap();
+    assert_eq!(error.to_string(), "inconsistent Content-Length");
     server.join().unwrap();
+}
+
+#[test]
+fn retries_an_interrupted_body_without_splicing_partial_bytes() {
+    let (url, server) = fixture(
+        &[
+            "206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nxx",
+            "206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nabcde",
+        ],
+        &["bytes=0-65535", "bytes=0-65535"],
+    );
+    let mut reader = RangeReader::open(&url).unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"abcde");
+    server.join().unwrap();
+}
+
+#[test]
+fn denial_after_interrupted_body_is_terminal() {
+    let (url, server) = fixture(
+        &[
+            "206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\n\r\nxx",
+            "401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+        ],
+        &["bytes=0-65535", "bytes=0-65535"],
+    );
+    let error = RangeReader::open(&url).err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    server.join().unwrap();
+}
+
+#[test]
+fn rejects_oversized_body_without_content_length() {
+    let (url, server) = fixture(
+        &["206 Partial Content\r\nContent-Range: bytes 0-2/3\r\n\r\nabcd"],
+        &["bytes=0-65535"],
+    );
+    let error = RangeReader::open(&url).err().unwrap();
+    assert_eq!(error.to_string(), "range body length mismatch");
+    server.join().unwrap();
+}
+
+#[test]
+fn rejects_embedded_credentials_before_connecting() {
+    let error = RangeReader::open("https://demo:secret@localhost/test")
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!error.to_string().contains("secret"));
 }
 
 #[test]
