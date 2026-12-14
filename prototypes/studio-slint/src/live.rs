@@ -41,6 +41,7 @@ const COLLECTION_PAGE: usize = 16;
 const MAX_KNOWN: usize = 128;
 const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 
+type CatalogResponse = mpsc::Receiver<Result<Vec<u8>, String>>;
 type SearchResult = Result<Vec<Song>, String>;
 type SearchTask = (String, bool, mpsc::Receiver<SearchResult>);
 
@@ -177,7 +178,7 @@ struct State {
     playlists: Vec<SavedList>,
     saved_collections: Vec<CollectionRef>,
     remote_results: Vec<CollectionRef>,
-    remote_job: Option<(String, String, mpsc::Receiver<Result<Vec<u8>, String>>)>,
+    remote_job: Option<(String, String, CatalogResponse)>,
     remote_pending: Option<(String, String)>,
     remote_cache: VecDeque<(String, String, Instant, Vec<u8>)>,
     detail_status: String,
@@ -203,7 +204,7 @@ struct State {
     search_cache: VecDeque<(String, bool, Instant, Vec<Song>)>,
     recent_searches: Vec<String>,
     suggest_due: Option<(String, Instant)>,
-    suggest_job: Option<(String, mpsc::Receiver<Result<Vec<u8>, String>>)>,
+    suggest_job: Option<(String, CatalogResponse)>,
     search_suggestions: Vec<String>,
     search_status: String,
     notice_until: Option<Instant>,
@@ -1267,10 +1268,9 @@ impl State {
                 .playlists
                 .iter()
                 .any(|p| p.cover.as_ref() == Some(&key))
+            && let Some(dir) = self.library_path.as_ref().and_then(|p| p.parent())
         {
-            if let Some(dir) = self.library_path.as_ref().and_then(|p| p.parent()) {
-                let _ = std::fs::remove_file(dir.join("covers").join(format!("{key}.jpg")));
-            }
+            let _ = std::fs::remove_file(dir.join("covers").join(format!("{key}.jpg")));
         }
     }
 
@@ -1470,10 +1470,8 @@ impl State {
             if let Some(item) = &self.list.current {
                 self.autoplay_seen.insert(item.entry.clone());
             }
-            if same {
-                if let Some(playback) = &self.playback {
-                    playback.command(PlaybackCommand::Resume);
-                }
+            if same && let Some(playback) = &self.playback {
+                playback.command(PlaybackCommand::Resume);
             }
             self.start();
             self.save(ui);
@@ -1536,13 +1534,13 @@ impl State {
                     }
                     self.notice(ui, "Created editable local mix");
                 }
-                if let Some(index) = self.detail.as_ref().and_then(|g| g.saved) {
-                    if Self::move_saved(&mut self.playlists[index].items, &item.entry, delta) {
-                        if let Some(g) = &mut self.detail {
-                            g.items = self.playlists[index].items.clone();
-                        }
-                        self.save(ui);
+                if let Some(index) = self.detail.as_ref().and_then(|g| g.saved)
+                    && Self::move_saved(&mut self.playlists[index].items, &item.entry, delta)
+                {
+                    if let Some(g) = &mut self.detail {
+                        g.items = self.playlists[index].items.clone();
                     }
+                    self.save(ui);
                 }
             }
             _ => {}
@@ -2241,11 +2239,11 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         s.save(&w);
     });
     action!(on_open_track_album, |s, w, id| {
-        if let Some(item) = s.item(id) {
-            if let Entry::External(id) = item.entry {
-                s.request_remote("song-album", &id);
-                s.notice(&w, "Looking up album…");
-            }
+        if let Some(item) = s.item(id)
+            && let Entry::External(id) = item.entry
+        {
+            s.request_remote("song-album", &id);
+            s.notice(&w, "Looking up album…");
         }
     });
     action!(on_back, |s, w| {
