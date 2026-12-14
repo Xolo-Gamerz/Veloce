@@ -1,9 +1,17 @@
-# Studio — approved desktop design
-Source: user-approved interactive Studio HTML reference, 2026-12-13.
-Native egui only. All dimensions logical points: rail 206, drawer 292, top 56, dock 104, content padding 24, row 64, list artwork 48, dock artwork 56, play 48, seek track 6 / thumb 13. Narrow windows: compact rail below 900; automatically hide drawer below 1120 to preserve content. Palette: #101114 background, #14161B rail, #1B1D24 surface, #292D38 hover, #292B33 border, #F3F1F8 foreground, #B9BBC7 secondary, #C5B8FF accent, #28213F accent foreground.
- 
-## Catalog extension (not yet implemented)
-Keep songs, albums and playlists separate from the runtime queue. Add typed album/playlist IDs and paginated bounded metadata workers, collection detail pages with cover/title/artist/track listing, explicit play and enqueue actions, local named playlists and favorites persisted as metadata only. Do not treat a partial search result as a complete album. No made-up recommendation data. Do not change the playback engine or raise queue bounds without tests. Session likes are an interim UI feature only.
+# Sondle desktop architecture
 
-## Performance
-No WebView, remote fonts, blur, or continuous decorative animations. Fixed top/footer geometry. Artwork up to three concurrent requests, reused HTTP client, visible requests only, 96/256 px textures, 4 MiB nominal RGBA cache budget (not process/GPU peak), backoff on failure. Existing audio cache and decoder unchanged. Test layouts at narrow and wide sizes, artwork byte cap, actual GUI startup, peak memory and interaction latency. No claim of pixel parity until native screenshots and manual interaction are verified.
+The production Windows application is built from [the Studio manifest](prototypes/studio-slint/Cargo.toml) with `live,catalog`. The shared [entry point](src/main.rs) selects the Slint adapter under `studio_frontend`. Studio disables root default features to avoid linking egui. The legacy root target and the separate fixture preview retain their roles in CI.
+
+## Data flow
+
+- [Studio](prototypes/studio-slint/ui/studio.slint) owns layout and interaction. [The live adapter](prototypes/studio-slint/src/live.rs) translates actions into playlist edits, playback commands and bounded models.
+- [Session](src/session.rs) coordinates the Windows audio worker. [Media](src/media.rs) separates files, HTTP byte ranges and external resolver pipes. Playback uses the same queue and controls across sources.
+- [The catalogue](src/providers/catalog.rs) validates metadata from the worker. [The direct provider](src/providers/direct.rs) validates supplied manifests. A stream ticket stays separate from a catalogue record.
+- [Artwork](prototypes/studio-slint/src/live_art.rs) uses bounded background work and a reusable HTTP client. The 4 MiB decoded cache budget excludes renderer allocations, active image handles, compressed data and temporary decode buffers.
+- Library and session files use local JSON. Local paths and direct stream URLs are excluded from persisted track lists. Catalogue searches and remote artwork can contact third-party servers. Resolver diagnostics must omit private URLs.
+
+## Design and verification
+
+Use dark neutral surfaces, lavender selection accents and warm light text. Keep the dock visible, preserve useful keyboard focus and avoid continuous decorative animation. Test with the native software renderer at narrow, standard, wide and scaled laptop sizes. Verify keyboard, drag and window restoration separately. A fixture screenshot covers the component layout only.
+
+See the [Windows verification guide](docs/WINDOWS.md) and the [historical egui design brief](https://github.com/anurag-05-cmd/sondle/blob/126598249f576bb8049987565ab854abb7ad061cde81be9b6e08a401cb208551/STUDIO.md).
