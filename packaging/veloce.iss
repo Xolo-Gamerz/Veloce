@@ -27,14 +27,15 @@ DisableProgramGroupPage=yes
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: "payload\veloce.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "payload\VeloceDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{tmp}\yt-dlp.exe"; DestDir: "{app}"; Flags: external ignoreversion
 Source: "{tmp}\qjs.exe"; DestDir: "{app}"; Flags: external ignoreversion
 Source: "DEPENDENCIES.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
-Name: "{autoprograms}\Veloce"; Filename: "{app}\veloce.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Veloce"; Filename: "{app}\veloce.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\Veloce"; Filename: "{app}\VeloceDesktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\veloce.exe"
+Name: "{autodesktop}\Veloce"; Filename: "{app}\VeloceDesktop.exe"; WorkingDir: "{app}"; IconFilename: "{app}\veloce.exe"; Tasks: desktopicon
 [Run]
-Filename: "{app}\veloce.exe"; Description: "Launch Veloce"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\VeloceDesktop.exe"; Description: "Launch Veloce"; Flags: nowait postinstall skipifsilent
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin

@@ -508,6 +508,17 @@ fn run_track_with(
                 if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
                     eprintln!("audio_resolver_first_byte_ms={ms}");
                 }
+                // Keep only numeric timings, no track identifiers or stream URLs.
+                // A single opt-in report is overwritten rather than appended.
+                if let Some(path) = std::env::var_os("VELOCE_PLAYBACK_TIMING") {
+                    let first_byte = transfer.as_ref().and_then(|reader| reader.first_byte_ms());
+                    let report = json!({
+                        "track_first_pcm_ms": started.elapsed().as_millis(),
+                        "resolver_first_byte_ms": first_byte,
+                        "source": entry.kind()
+                    });
+                    let _ = std::fs::write(path, report.to_string());
+                }
             }
             if let Some((queue, next)) = lookahead.as_mut() {
                 let transfer_done =

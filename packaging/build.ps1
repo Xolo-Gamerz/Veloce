@@ -1,6 +1,8 @@
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force packaging/payload | Out-Null
 Copy-Item veloce.exe packaging/payload/veloce.exe
+rustc --edition=2024 -C opt-level=2 -C strip=symbols packaging/desktop.rs -o packaging/payload/VeloceDesktop.exe
+if ($LASTEXITCODE -ne 0) { throw 'Desktop launcher compilation failed' }
 $version = '0.1.0'
 if ($env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)$') { $version = $Matches[1] }
 $exeVersion = & ./veloce.exe --version
@@ -30,7 +32,7 @@ $dir = Join-Path $env:RUNNER_TEMP 'veloce-install-smoke'
 $proc = Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"") -Wait -PassThru
 if ($proc.ExitCode -ne 0) { throw "Installer failed: $($proc.ExitCode)" }
 try {
-    foreach ($name in @('veloce.exe','yt-dlp.exe','qjs.exe','unins000.exe')) {
+    foreach ($name in @('veloce.exe','VeloceDesktop.exe','yt-dlp.exe','qjs.exe','unins000.exe')) {
         if (!(Test-Path (Join-Path $dir $name))) { throw "Missing $name" }
     }
     & (Join-Path $dir 'veloce.exe') --version
@@ -39,6 +41,22 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installed resolver failed' }
     & (Join-Path $dir 'qjs.exe') -e 'console.log("quickjs=PASS")'
     if ($LASTEXITCODE -ne 0) { throw 'Installed JS runtime failed' }
+    $report = Join-Path $dir 'console-probe.txt'
+    $launcher = Start-Process (Join-Path $dir 'VeloceDesktop.exe') -ArgumentList @('desktop-console-probe',"`"$report`"") -Wait -PassThru
+    if ($launcher.ExitCode -ne 0) { throw 'Desktop launcher failed' }
+    if (!(Test-Path $report) -or (Get-Content $report -Raw) -ne 'none') { throw 'Desktop child has a console or probe failed' }
+    Remove-Item $report
+    Write-Host 'installed_console=PASS'
+    foreach ($tool in @('yt-dlp.exe','qjs.exe')) {
+        $toolPath = Join-Path $dir $tool
+        for ($i = 0; $i -lt 3; $i++) {
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            & $toolPath --version | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Dependency timing failed: $tool" }
+            $watch.Stop()
+            Write-Host "installed_dependency_start_ms tool=$tool attempt=$i elapsed=$($watch.ElapsedMilliseconds)"
+        }
+    }
     Write-Host 'veloce_installer=PASS'
 } finally {
     $uninstall = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
