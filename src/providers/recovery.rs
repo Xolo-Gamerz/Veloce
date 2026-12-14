@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 const QUEUE: usize = 2 * 1024 * 1024;
+const DISK_QUEUE: usize = 8 * 1024 * 1024;
 const MAX_REPLAY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
@@ -77,7 +78,14 @@ impl RecoveringAudio {
             return Err(ProviderError::InvalidInput);
         }
         let id = id.to_owned();
-        let reader = PipeAudioReader::new(QUEUE);
+        let (reader, budget, disk_buffer) = if benchmark {
+            (PipeAudioReader::new(QUEUE), QUEUE, false)
+        } else {
+            match PipeAudioReader::new_disk(DISK_QUEUE) {
+                Ok(reader) => (reader, DISK_QUEUE, true),
+                Err(_) => (PipeAudioReader::new(QUEUE), QUEUE, false),
+            }
+        };
         let producer = reader.clone();
         let active = Arc::new(Mutex::new(None));
         let worker_active = active.clone();
@@ -116,7 +124,8 @@ impl RecoveringAudio {
                     "fault_injected": stats.injected,
                     "queued_bytes_at_fault": stats.injection_queue_bytes,
                     "recovery_ms": stats.recovery_ms,
-                    "queue_capacity_bytes": QUEUE,
+                    "queue_capacity_bytes": budget,
+                    "disk_buffer": disk_buffer,
                     "inner_queue_capacity_bytes": pipe_buffer::CHUNK,
                 })
             );

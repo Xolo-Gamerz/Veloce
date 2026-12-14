@@ -73,6 +73,13 @@ fn main() {
             std::thread::sleep(Duration::from_secs(30));
             std::process::exit(3);
         }
+        if matches!(id, "SSSSSSSSSSS" | "TTTTTTTTTTT" | "UUUUUUUUUUU") {
+            let mut log = std::fs::OpenOptions::new().create(true).append(true).open(gate.with_extension("launches")).unwrap();
+            writeln!(log, "{id}").unwrap();
+            drop(log);
+            if id == "TTTTTTTTTTT" { std::thread::sleep(Duration::from_millis(900)); }
+            if id == "UUUUUUUUUUU" { std::thread::sleep(Duration::from_millis(300)); }
+        }
         let mut out = std::io::stdout().lock();
         let split = bytes.len() / 2;
         if id == "QQQQQQQQQQQ" {
