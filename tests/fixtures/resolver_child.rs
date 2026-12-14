@@ -4,38 +4,72 @@ fn main() {
     assert!(args.iter().any(|arg| arg == "--ignore-config"));
     assert!(args.iter().any(|arg| arg == "--no-plugin-dirs"));
     assert!(args.iter().any(|arg| arg == "--no-js-runtimes"));
+    assert!(args.iter().any(|arg| arg == "--no-remote-components"));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--extractor-retries" && pair[1] == "0")
+    );
+    if args.last().is_some_and(|arg| arg == "--version") {
+        assert!(!args.iter().any(|arg| arg.contains("https://")));
+        println!("2026.12.12");
+        return;
+    }
     if let Some(query) = args.last().and_then(|s| s.strip_prefix("ytsearch20:")) {
         assert!(args.iter().any(|arg| arg == "--flat-playlist"));
         assert!(args.iter().any(|arg| arg == "--simulate"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--playlist-end" && pair[1] == "20"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--print" && pair[1] == include_str!("../../src/providers/search_template.txt")));
-        assert!(args.windows(2).any(|pair| pair[0] == "--extractor-retries" && pair[1] == "0"));
-        assert!(!args.iter().any(|arg| arg == "-o" || arg == "--no-simulate" || arg == "-f"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--playlist-items" && pair[1] == ":20")
+        );
+        assert!(args.windows(2).any(|pair| pair[0] == "--print"
+            && pair[1] == include_str!("../../src/providers/search_template.txt")));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "-o" || arg == "--no-simulate" || arg == "-f")
+        );
         match query {
             "deny" => {
-                eprintln!("ERROR: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture");
+                eprintln!(
+                    "ERROR: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture"
+                );
                 std::process::exit(1);
             }
             "concurrent fixture" => {
-                let gate = std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
+                let gate =
+                    std::path::PathBuf::from(std::env::var_os("VELOCE_TEST_PIPE_GATE").unwrap());
                 assert!(gate.with_extension("pid").exists() && !gate.exists());
-                println!(r#"{{"id":"AAAAAAAAAAA","title":"Concurrent fixture","channel":"Fixture artist"}}"#);
+                println!(
+                    r#"{{"id":"AAAAAAAAAAA","title":"Concurrent fixture","channel":"Fixture artist"}}"#
+                );
             }
             "malformed" => println!("not-json"),
             "empty" => {}
             "fixture music" => {
-                println!(r#"{{"id":"AAAAAAAAAAA","title":"Fixture music","channel":"Fixture artist"}}"#);
+                println!(
+                    r#"{{"id":"AAAAAAAAAAA","title":"Fixture music","channel":"Fixture artist"}}"#
+                );
                 println!(r#"{{"id":"AAAAAAAAAAA","title":"Duplicate"}}"#);
-                println!(r#"{{"id":"BBBBBBBBBBB","title":"Second track","uploader":"Second artist","url":"https://private.invalid/?sig=private-fixture"}}"#);
+                println!(
+                    r#"{{"id":"BBBBBBBBBBB","title":"Second track","uploader":"Second artist","url":"https://private.invalid/?sig=private-fixture"}}"#
+                );
             }
             _ => panic!("unexpected query"),
         }
         return;
     }
-    let pipe = args.windows(2).any(|pair| pair[0] == "-o" && pair[1] == "-");
-    assert!(args.windows(2).any(|pair| pair[0] == "-f" &&
-        pair[1] == if pipe { "140[protocol=https]" } else { "140" }));
-    assert!(args.windows(2).any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs")));
+    let pipe = args
+        .windows(2)
+        .any(|pair| pair[0] == "-o" && pair[1] == "-");
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-f"
+                && pair[1] == if pipe { "140[protocol=https]" } else { "140" })
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "--js-runtimes" && pair[1].starts_with("quickjs"))
+    );
     let id = args.last().unwrap().rsplit('=').next().unwrap();
     if pipe {
         use std::io::Write;
@@ -43,7 +77,10 @@ fn main() {
         assert!(args.iter().any(|arg| arg == "--no-simulate"));
         assert!(args.iter().any(|arg| arg == "--no-part"));
         assert!(!args.iter().any(|arg| arg == "--paths"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--retries" && pair[1] == "0")
+        );
         if id == "BBBBBBBBBBB" {
             eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
             std::process::exit(1);
@@ -54,9 +91,13 @@ fn main() {
         } else {
             std::env::var("VELOCE_TEST_PIPE_DURATION").unwrap()
         };
-        eprintln!(r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+        eprintln!(
+            r#"VELOCE_META={{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#
+        );
         if id == "RRRRRRRRRRR" {
-            eprintln!("ERROR: unable to download video data: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture");
+            eprintln!(
+                "ERROR: unable to download video data: HTTP Error 403: Forbidden https://private.invalid/?sig=private-fixture"
+            );
             std::process::exit(1);
         }
         let fixture = if id == "KKKKKKKKKKK" {
@@ -74,18 +115,29 @@ fn main() {
             std::process::exit(3);
         }
         if matches!(id, "SSSSSSSSSSS" | "TTTTTTTTTTT" | "UUUUUUUUUUU") {
-            let mut log = std::fs::OpenOptions::new().create(true).append(true).open(gate.with_extension("launches")).unwrap();
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(gate.with_extension("launches"))
+                .unwrap();
             writeln!(log, "{id}").unwrap();
             drop(log);
-            if id == "TTTTTTTTTTT" { std::thread::sleep(Duration::from_millis(900)); }
-            if id == "UUUUUUUUUUU" { std::thread::sleep(Duration::from_millis(300)); }
+            if id == "TTTTTTTTTTT" {
+                std::thread::sleep(Duration::from_millis(900));
+            }
+            if id == "UUUUUUUUUUU" {
+                std::thread::sleep(Duration::from_millis(300));
+            }
         }
         let mut out = std::io::stdout().lock();
         let split = bytes.len() / 2;
         if id == "QQQQQQQQQQQ" {
             let marker = gate.with_extension("attempt");
-            let count: u32 = std::fs::read_to_string(&marker).ok()
-                .and_then(|s| s.parse().ok()).unwrap_or(0) + 1;
+            let count: u32 = std::fs::read_to_string(&marker)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+                + 1;
             std::fs::write(marker, count.to_string()).unwrap();
             // Keep each job observable for several 100 ms sampler periods.
             // Only this test producer is delayed; production sampling and
@@ -101,10 +153,16 @@ fn main() {
             out.flush().unwrap();
             return;
         }
-        if matches!(id, "LLLLLLLLLLL" | "MMMMMMMMMMM" | "NNNNNNNNNNN" | "OOOOOOOOOOO" | "PPPPPPPPPPP") {
+        if matches!(
+            id,
+            "LLLLLLLLLLL" | "MMMMMMMMMMM" | "NNNNNNNNNNN" | "OOOOOOOOOOO" | "PPPPPPPPPPP"
+        ) {
             let marker = gate.with_extension("attempt");
-            let count: u32 = std::fs::read_to_string(&marker).ok()
-                .and_then(|s| s.parse().ok()).unwrap_or(0) + 1;
+            let count: u32 = std::fs::read_to_string(&marker)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+                + 1;
             std::fs::write(marker, count.to_string()).unwrap();
             if count == 1 || id == "PPPPPPPPPPP" {
                 out.write_all(&bytes[..split]).unwrap();
@@ -163,8 +221,14 @@ fn main() {
     }
     if args.iter().any(|arg| arg == "--no-simulate") {
         assert!(!args.iter().any(|arg| arg == "--simulate"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--retries" && pair[1] == "0"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--fixup" && pair[1] == "never"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--retries" && pair[1] == "0")
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--fixup" && pair[1] == "never")
+        );
         let directory = args
             .windows(2)
             .find(|pair| pair[0] == "--paths")
@@ -174,17 +238,23 @@ fn main() {
         match id {
             "AAAAAAAAAAA" | "EEEEEEEEEEE" => {
                 std::fs::copy(std::env::var_os("VELOCE_TEST_AAC").unwrap(), file).unwrap();
-                let duration = if id == "EEEEEEEEEEE" { "120".to_string() } else {
+                let duration = if id == "EEEEEEEEEEE" {
+                    "120".to_string()
+                } else {
                     std::env::var("VELOCE_TEST_AAC_DURATION").unwrap()
                 };
-                println!(r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#);
+                println!(
+                    r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":{duration}}}"#
+                );
             }
             "BBBBBBBBBBB" => {
                 std::fs::write(directory.join("audio.m4a.part"), b"partial").unwrap();
                 eprintln!("ERROR: HTTP Error 403: Forbidden private-fixture");
                 std::process::exit(1);
             }
-            "CCCCCCCCCCC" => println!(r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120}}"#),
+            "CCCCCCCCCCC" => println!(
+                r#"{{"format_id":"140","ext":"m4a","acodec":"mp4a.40.2","vcodec":"none","duration":120}}"#
+            ),
             _ => std::process::exit(1),
         }
         return;
