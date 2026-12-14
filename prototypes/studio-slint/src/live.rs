@@ -2788,6 +2788,59 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     Ok(())
 }
 
+/// Render the production component and its real embedded catalogue without
+/// loading personal music, saved searches or paths into shareable screenshots.
+pub fn snapshots(folder: OsString) -> crate::Result<()> {
+    use image::ImageEncoder;
+    use slint::Model;
+    let folder = PathBuf::from(folder);
+    std::fs::create_dir(&folder)?;
+    let (ui, _state) = setup(Vec::new(), true)?;
+    ui.set_ui_zoom(120);
+    ui.window().set_size(slint::LogicalSize::new(1488.0, 840.0));
+    ui.show()?;
+    ui.invoke_focus_player();
+    let weak = ui.as_weak();
+    let result = Rc::new(RefCell::new(None));
+    let output = result.clone();
+    slint::Timer::single_shot(Duration::from_millis(500), move || {
+        let capture = || -> crate::Result<()> {
+            let window = weak.upgrade().ok_or("player closed during capture")?;
+            let save = |name: &str| -> crate::Result<()> {
+                let frame = window.window().take_snapshot()?;
+                let file = std::fs::File::create_new(folder.join(name))?;
+                image::codecs::png::PngEncoder::new(file).write_image(
+                    frame.as_bytes(),
+                    frame.width(),
+                    frame.height(),
+                    image::ExtendedColorType::Rgba8,
+                )?;
+                Ok(())
+            };
+            save("Home.png")?;
+            window.invoke_search_kind(4);
+            save("Open-music.png")?;
+            let songs = window.get_songs();
+            for row in 0..songs.row_count() {
+                let track = songs.row_data(row).ok_or("missing catalogue row")?;
+                window.invoke_queue_track(track.id);
+            }
+            window.invoke_navigate(2);
+            window.set_notice("".into());
+            save("Queue.png")?;
+            window.invoke_navigate(8);
+            save("Open-audio.png")
+        };
+        *output.borrow_mut() = Some(capture());
+        let _ = slint::quit_event_loop();
+    });
+    ui.run()?;
+    result
+        .borrow_mut()
+        .take()
+        .ok_or("snapshot timer did not run")?
+}
+
 // Isolated native Windows test: real keyboard events exercise the exact production
 // bindings and headless audio worker; no user library or network is involved.
 pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
