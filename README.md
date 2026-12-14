@@ -1,6 +1,8 @@
 # Veloce
 
-Native Rust playback prototype for Windows x64. See the [development roadmap](ROADMAP.md) and [live issue tracker](https://github.com/Xolo-Gamerz/Veloce/issues/5) for milestone status. Download **veloce-windows-x64** from a successful Windows x64 Actions run and extract `veloce.exe`. Version tags publish the executable to GitHub Releases.
+Native Rust music player for Windows x64 with the Slint / Signal interface. See the [development roadmap](ROADMAP.md) and [live issue tracker](https://github.com/Xolo-Gamerz/Veloce/issues/5) for milestone status.
+
+**Download:** open a successful [Windows x64 build](https://github.com/Xolo-Gamerz/Veloce/actions/workflows/windows.yml) on `main` and download the unarchived `veloce.exe` artifact. This is the production Slint player, built from `prototypes/studio-slint/Cargo.toml` with `live,catalog`. The `core-test-binary` artifact is an internal legacy executable for engine regression tests, and `studio-native-preview` is a design fixture; neither is the app download. Version tags publish the tested Slint executable to [GitHub Releases](https://github.com/Xolo-Gamerz/Veloce/releases).
 
 ```powershell
 .\veloce.exe play "C:\Music\example.m4a"
@@ -127,7 +129,7 @@ Search-play selects the explicit 1-based result (1–20); search results can cha
 
 ### Download the Windows build directly
 
-The Windows x64 workflow uploads `veloce.exe` as a single unarchived artifact (no ZIP extraction). Download it from the successful run's Artifacts section while signed in to GitHub. Playback traces remain a separate ZIP. The historical one-off YouTube experiment still refers to the older archived artifact by run ID; current workflow consumers use `veloce.exe`.
+The Windows x64 workflow uploads the production Slint `veloce.exe` as a single unarchived artifact (no ZIP extraction), after its native UI and playback checks. Download it from a successful run on `main` while signed in to GitHub. The separately archived `core-test-binary` is used only by engine integration tests; it is not the desktop app. Tagged releases depend on both the production UI workflow and core checks. Historical artifacts may still contain the old egui frontend.
 
 ### Full-track acceptance and the 1 MiB provider denial
 

@@ -13,11 +13,12 @@ windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","W
 symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4"] }
 sha2 = "=0.10.9"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
-eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
+eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"], optional = true }
 rodio = { version = "=0.21.1", default-features = false, features = ["playback"] }
 
 [features]
-default = ["lean-provider"]
+default = ["lean-provider", "legacy-gui"]
+legacy-gui = ["dep:eframe"]
 catalog = ["dep:rustypipe"]
 lean-provider = []
 
