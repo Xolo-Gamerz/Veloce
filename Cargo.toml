@@ -39,3 +39,6 @@ version = "=1.0.157"
 [[example]]
 name = "lean_catalog"
 required-features = ["lean-provider"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(studio_frontend)'] }

@@ -33,7 +33,7 @@ jobs:
           shared-key: studio-slint-preview-v1
           cache-on-failure: true
       - name: Compile native preview
-        run: cargo build --release
+        run: cargo build --release --bin veloce-studio-preview
       - name: Verify native preview actions
         run: ./target/release/veloce-studio-preview.exe --self-test
       - name: Capture native screenshots
@@ -60,3 +60,45 @@ jobs:
           name: studio-failed-render-diagnostics
           path: prototypes/studio-slint/snapshots/
           if-no-files-found: ignore
+
+  live:
+    name: Real Studio player (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      SLINT_BACKEND: winit-software
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototypes/studio-slint -> target
+          shared-key: studio-live-v1
+          cache-on-failure: true
+      - name: Build live player using existing native audio core
+        working-directory: prototypes/studio-slint
+        run: cargo build --release --bin veloce --features live,catalog
+      - name: Test real catalog worker, native callbacks, local audio and queue
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
+          python -c "import wave,math,struct; w=wave.open('studio-fixture.wav','wb'); w.setparams((1,2,44100,0,'NONE','not compressed')); w.writeframes(b''.join(struct.pack('<h',int(8000*math.sin(2*math.pi*440*i/44100))) for i in range(44100*3))); w.close()"
+          & $exe songs-search-fixture fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe studio-smoke studio-fixture.wav
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $exe veloce-studio.exe
+          exit 0
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: veloce-studio.exe
+          path: veloce-studio.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: studio-live-lockfile
+          path: prototypes/studio-slint/Cargo.lock
+          if-no-files-found: error

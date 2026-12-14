@@ -22,7 +22,7 @@ fn fixtures() -> Vec<Track> {
     .enumerate()
     .map(|(i, (title, artist, album, seconds))| Track {
         id: i as i32, title: title.into(), artist: artist.into(), album: album.into(),
-        duration: clock(seconds), seconds, art: i as i32, queued: false,
+        duration: clock(seconds), seconds, art: i as i32, queued: false, ..Default::default()
     })
     .collect()
 }
@@ -64,7 +64,7 @@ impl State {
         let mut albums: Vec<Collection> = Vec::new();
         for t in &self.tracks {
             if !albums.iter().any(|a| a.title == t.album) {
-                albums.push(Collection { id: t.id, title: t.album.clone(), subtitle: t.artist.clone(), art: t.art });
+                albums.push(Collection { id: t.id, title: t.album.clone(), subtitle: t.artist.clone(), art: t.art, ..Default::default() });
             }
         }
         albums
@@ -96,13 +96,14 @@ impl State {
         ui.set_picks(self.rows([0,1,2,3]));
         ui.set_drawer_songs(self.rows(if ui.get_history_tab() { self.history.clone() } else { self.queue.clone() }));
         ui.set_current(self.row(self.current));
+        ui.set_hero(self.row(0));
         ui.set_liked(self.likes.contains(&self.current));
         let collections = if page == 5 {
             self.albums()
         } else if page == 6 {
             self.playlists.iter().enumerate().map(|(i, (name, ids))| Collection {
                 id: i as i32, title: name.as_str().into(), subtitle: format!("{} songs", ids.len()).into(),
-                art: ids.first().copied().unwrap_or(0),
+                art: ids.first().copied().unwrap_or(0), ..Default::default()
             }).collect()
         } else { Vec::new() };
         ui.set_collections(ModelRc::new(VecModel::from(collections)));
@@ -138,6 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }};
     }
+    ui.on_toggle_play({ let weak = ui.as_weak(); move || { if let Some(w) = weak.upgrade() { w.set_playing(!w.get_playing()); } } });
+    ui.on_toggle_shuffle({ let weak = ui.as_weak(); move || { if let Some(w) = weak.upgrade() { w.set_shuffle(!w.get_shuffle()); } } });
+    ui.on_cycle_repeat({ let weak = ui.as_weak(); move || { if let Some(w) = weak.upgrade() { w.set_repeat_mode((w.get_repeat_mode()+1)%3); } } });
     bind!(on_navigate, |s,w,p| { w.set_page(p); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_select_track, |s,w,id| { s.select(id); reset_position(&w); });

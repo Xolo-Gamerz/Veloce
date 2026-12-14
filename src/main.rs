@@ -1,5 +1,8 @@
 #[cfg(windows)]
 mod gui;
+#[cfg(all(windows, studio_frontend))]
+#[path = "../prototypes/studio-slint/src/live.rs"]
+mod studio;
 #[cfg(windows)]
 mod media;
 #[cfg(windows)]
@@ -42,12 +45,25 @@ fn run() -> Result<()> {
         if entries.len() > 32 {
             return Err("GUI supports at most 32 queued sources".into());
         }
+        #[cfg(studio_frontend)]
+        return studio::run(entries);
+        #[cfg(not(studio_frontend))]
         return gui::run(entries, false);
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("indexed-seek-smoke")) {
         let path = args.next().ok_or("missing fragmented audio fixture")?;
         return session::indexed_seek_smoke(&path);
+    }
+    #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-smoke")) {
+        let path = args.next().ok_or("missing local audio fixture")?;
+        return studio::smoke(path);
+    }
+    #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("gui-legacy")) {
+        let entries = args.take(32).map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        return gui::run(entries, false);
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-smoke")) {
