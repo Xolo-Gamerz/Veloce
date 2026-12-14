@@ -2617,6 +2617,50 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         let items = s.library_view(7);
         s.play_items(&w, items, false);
     });
+    {
+        let weak = ui.as_weak();
+        let state = Rc::downgrade(state);
+        ui.on_browse_audio(move || {
+            let Some(window) = weak.upgrade() else { return };
+            if window.get_choosing_audio() {
+                return;
+            }
+            window.set_choosing_audio(true);
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_parent(&window.window().window_handle())
+                .set_title("Choose audio for Sondle")
+                .add_filter("Audio", &["wav", "m4a", "mp4"])
+                .add_filter("All files", &["*"]);
+            let target = weak.clone();
+            let owner = state.clone();
+            // Keep decoding while the native modal is open. Neither the window
+            // nor its playback state is retained by the dialog.
+            if slint::spawn_local(async move {
+                let selection = dialog.pick_file().await;
+                let Some(ui) = target.upgrade() else { return };
+                ui.set_choosing_audio(false);
+                if let Some(file) = selection {
+                    if let Some(path) = file.path().to_str() {
+                        ui.set_source_path(path.into());
+                    } else if let Some(state) = owner.upgrade() {
+                        state
+                            .borrow_mut()
+                            .notice(&ui, "This file name cannot be displayed");
+                    }
+                }
+                ui.invoke_focus_player();
+            })
+            .is_err()
+            {
+                window.set_choosing_audio(false);
+                if let Some(state) = state.upgrade() {
+                    state
+                        .borrow_mut()
+                        .notice(&window, "Could not open the file picker");
+                }
+            }
+        });
+    }
     action!(on_open_source, |s, w, value, play| {
         let source = value.trim();
         if source.len() > 8192 || source.chars().any(char::is_control) {
@@ -2640,6 +2684,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 }
                 Err(_) => s.notice(&w, "Invalid audio source"),
             }
+        } else {
+            s.notice(&w, "Choose an audio file or paste a URL first");
         }
     });
     action!(on_seek_relative, |s, w, seconds| {
@@ -3275,6 +3321,14 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     ui.invoke_queue_track(ui.get_songs().row_data(0).unwrap().id);
+    // A missing source must give feedback without altering the queue.
+    let queued = state.borrow().list.upcoming.len();
+    ui.invoke_open_source("   ".into(), false);
+    assert_eq!(
+        ui.get_notice().as_str(),
+        "Choose an audio file or paste a URL first"
+    );
+    assert_eq!(state.borrow().list.upcoming.len(), queued);
     ui.invoke_open_source(path.to_string_lossy().into_owned().into(), false);
     ui.invoke_navigate(2);
     assert_eq!(ui.get_songs().row_count(), 2);
