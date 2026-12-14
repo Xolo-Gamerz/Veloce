@@ -28,7 +28,7 @@ The [Windows workflow](https://github.com/anurag-05-cmd/sondle/actions/workflows
 
 ## Play music
 
-Open **Open audio** to enter a local file path or authorised audio URL. The desktop HTTPS transport checks byte ranges and a strong ETag to guard against mixing different versions during recovery. Servers that ignore range requests or require authentication can fail. A missing resolver does not prevent local playback.
+Double-click **sondle.exe** to open the player. Choose **Open audio**, then **Browse**. Select a recording and choose **Play now** or **Add to queue**. You can also paste an authorised audio URL or file path. Press **Ctrl+O** to open this screen and again to browse. The desktop HTTPS transport checks byte ranges and a strong ETag to guard against mixing different versions during recovery. Servers that ignore range requests or require authentication can fail. A missing resolver does not prevent local playback.
 
 From a staged candidate directory, try these commands.
 
