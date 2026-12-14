@@ -1437,10 +1437,12 @@ pub fn keyboard_probe(audio: OsString, report: OsString) -> crate::Result<()> {
 }
 
 pub fn drag_probe(path: OsString) -> crate::Result<()> {
+    let library = PathBuf::from(path);
+    let report = library.with_file_name("geometry.json");
     let (ui, state) = setup(Vec::new(), true)?;
     {
         let mut s = state.borrow_mut();
-        s.library_path = Some(PathBuf::from(path));
+        s.library_path = Some(library);
         s.playlists.push(SavedList {
             name: "Drag fixture".into(), description: "Manual order".into(), cover: None,
             items: ["AAAAAAAAAAA","BBBBBBBBBBB"].into_iter().map(|id| {
@@ -1456,10 +1458,25 @@ pub fn drag_probe(path: OsString) -> crate::Result<()> {
     }
     ui.set_drawer(false);
     ui.window().set_size(slint::LogicalSize::new(820.0,680.0));
+    ui.show()?;
+    ui.invoke_focus_player();
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated,Duration::from_millis(125),move || {
-        if let Some(ui) = weak.upgrade() { state.borrow_mut().poll(&ui); }
+    let mut last = String::new();
+    timer.start(slint::TimerMode::Repeated,Duration::from_millis(50),move || {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().poll(&ui);
+            let data = serde_json::json!({
+                "x":ui.get_layout_song_x(),"top":ui.get_layout_song_top(),
+                "pitch":ui.get_layout_song_pitch(),"height":ui.get_layout_song_height(),
+                "zoom":ui.get_ui_zoom(),"dragging":ui.get_reordering(),
+                "rows":ui.get_songs().row_count(),"page":ui.get_page()
+            }).to_string();
+            if data != last {
+                let temp = report.with_extension("tmp");
+                if std::fs::write(&temp,&data).is_ok() && std::fs::rename(&temp,&report).is_ok() { last = data; }
+            }
+        }
     });
     ui.run()?;
     Ok(())

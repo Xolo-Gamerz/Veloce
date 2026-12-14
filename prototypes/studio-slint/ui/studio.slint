@@ -201,6 +201,10 @@ export component Studio inherits Window {
     in-out property <int> page: 0;
     in-out property <int> ui-zoom <=> Theme.ui-zoom;
     out property <length> layout-rail-width: root.rail-w;
+    out property <length> layout-song-x: root.rail-w + (root.main-w - root.content-w)/2;
+    out property <length> layout-song-top: (80px * Theme.ui-scale) + root.song-y + main-scroll.viewport-y;
+    out property <length> layout-song-pitch: (65px * Theme.ui-scale);
+    out property <length> layout-song-height: (62px * Theme.ui-scale);
     out property <bool> search-focused: input.has-focus;
     in-out property <string> query;
     in-out property <bool> drawer: true;

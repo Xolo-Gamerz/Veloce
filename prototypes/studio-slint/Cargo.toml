@@ -12,8 +12,10 @@ slint = { version = "=1.19.1", default-features = false, features = ["std", "com
 [features]
 default = ["lean-provider"]
 lean-provider = ["veloce?/lean-provider"]
+# Recognized by the shared entry point; the Studio binary never enables egui.
+legacy-gui = []
 catalog = ["veloce?/catalog"]
-live = ["dep:veloce", "dep:reqwest", "dep:rodio", "dep:windows-sys", "dep:symphonia", "dep:sha2", "dep:image", "dep:eframe", "dep:serde_json", "dep:tokio", "dep:souvlaki", "dep:raw-window-handle"]
+live = ["dep:veloce", "dep:reqwest", "dep:rodio", "dep:windows-sys", "dep:symphonia", "dep:sha2", "dep:image", "dep:serde_json", "dep:tokio", "dep:souvlaki", "dep:raw-window-handle"]
 
 [dependencies.veloce]
 path = "../.."
@@ -29,7 +31,6 @@ windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","W
 symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4"], optional = true }
 sha2 = { version = "=0.10.9", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
-eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"], optional = true }
 serde_json = { version = "=1.0.157", optional = true }
 tokio = { version = "=1.54.1", features = ["rt", "time"], optional = true }
 

@@ -9,31 +9,51 @@ concurrency:
   group: studio-preview-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  preview:
+  live:
+    name: Production Slint player and native UI regressions
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       SLINT_BACKEND: winit-software
       SLINT_STYLE: fluent-dark
       SLINT_SCALE_FACTOR: '1'
       CARGO_INCREMENTAL: '0'
-    defaults:
-      run:
-        working-directory: prototypes/studio-slint
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Restore resolved Studio lockfile
+        id: studio-lock
+        uses: actions/cache/restore@v5
+        with:
+          path: prototypes/studio-slint/Cargo.lock
+          key: studio-lock-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'prototypes/studio-slint/Cargo.toml') }}
+      - name: Resolve dependencies once for this manifest
+        working-directory: prototypes/studio-slint
+        shell: pwsh
+        run: |
+          if (!(Test-Path Cargo.lock)) { cargo generate-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+      - name: Cache Studio lockfile before compiling
+        if: steps.studio-lock.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: prototypes/studio-slint/Cargo.lock
+          key: ${{ steps.studio-lock.outputs.cache-primary-key }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: prototypes/studio-slint -> target
-          shared-key: studio-slint-preview-v1
+          shared-key: studio-live-v1
+          cache-all-crates: true
           cache-on-failure: true
-      - name: Compile native preview
-        run: cargo build --release --bin veloce-studio-preview
+          save-if: "true"
+      - name: Compile both native binaries in a single Cargo invocation
+        working-directory: prototypes/studio-slint
+        run: cargo build --release --locked --bins --features live,catalog
       - name: Verify native preview actions
+        working-directory: prototypes/studio-slint
         run: ./target/release/veloce-studio-preview.exe --self-test
       - name: Capture native screenshots
+        working-directory: prototypes/studio-slint
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force snapshots | Out-Null
@@ -55,42 +75,8 @@ jobs:
           python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
           python verify_snapshots.py
       - name: Verify visible Windows minimize and restore
-        run: python verify_restore.py
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: studio-native-preview
-          path: |
-            prototypes/studio-slint/target/release/veloce-studio-preview.exe
-            prototypes/studio-slint/snapshots/*.png
-            prototypes/studio-slint/Cargo.lock
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: failure()
-        with:
-          name: studio-failed-render-diagnostics
-          path: prototypes/studio-slint/snapshots/
-          if-no-files-found: ignore
-
-  live:
-    name: Real Studio player (Windows x64)
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      SLINT_BACKEND: winit-software
-      SLINT_SCALE_FACTOR: '1'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: prototypes/studio-slint -> target
-          shared-key: studio-live-v1
-          cache-on-failure: true
-      - name: Build live player using existing native audio core
         working-directory: prototypes/studio-slint
-        run: cargo build --release --bin veloce --features live,catalog
+        run: python verify_restore.py
       - name: Test real catalog worker, native callbacks, local audio and queue
         shell: pwsh
         run: |
@@ -126,6 +112,20 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
         with:
+          name: studio-native-preview
+          path: |
+            prototypes/studio-slint/target/release/veloce-studio-preview.exe
+            prototypes/studio-slint/snapshots/*.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
           name: studio-live-lockfile
           path: prototypes/studio-slint/Cargo.lock
-          if-no-files-found: error
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: studio-failed-render-diagnostics
+          path: prototypes/studio-slint/snapshots/
+          if-no-files-found: ignore

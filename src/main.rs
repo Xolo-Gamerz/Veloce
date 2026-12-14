@@ -1,4 +1,4 @@
-#[cfg(windows)]
+#[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
 mod gui;
 #[cfg(all(windows, studio_frontend))]
 mod studio {
@@ -37,7 +37,7 @@ fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let usage = "Veloce 0.1.0\nUsage: veloce gui [file|authorized-https-url|yt:authorized-id ...]\n       veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-external-search <query>\n       veloce songs-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
-    #[cfg(windows)]
+    #[cfg(all(windows, any(studio_frontend, feature = "legacy-gui")))]
     if command.is_none() || command.as_deref() == Some(OsStr::new("gui")) {
         let entries = args
             .take(33)
@@ -81,7 +81,7 @@ fn run() -> Result<()> {
         let path = args.next().ok_or("missing local audio fixture")?;
         return studio::smoke(path);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
     if command.as_deref() == Some(OsStr::new("gui-legacy")) {
         let entries = args
             .take(32)
@@ -89,11 +89,11 @@ fn run() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         return gui::run(entries, false);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
     if command.as_deref() == Some(OsStr::new("gui-smoke")) {
         return gui::run(Vec::new(), true);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
     if command.as_deref() == Some(OsStr::new("gui-live-queue-smoke")) {
         let entries = args
             .take(3)
@@ -101,7 +101,7 @@ fn run() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         return gui::live_queue_smoke(entries);
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
     if command.as_deref() == Some(OsStr::new("gui-engine-smoke")) {
         let entries = args
             .take(33)
