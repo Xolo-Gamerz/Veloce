@@ -709,13 +709,13 @@ export component Studio inherits Window {
     if root.update-dialog: Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
         TouchArea { width: parent.width; height: parent.height; clicked => { root.update-dialog = false; } }
-        Rectangle { x: (parent.width - self.width)/2; y: (parent.height-self.height)/2;
+        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             width: (420px * Theme.ui-scale); height: (244px * Theme.ui-scale); border-radius: (16px * Theme.ui-scale); background: Theme.panel; border-width: 1px; border-color: Theme.line;
             TouchArea { width: parent.width; height: parent.height; }
             Label { x: (20px * Theme.ui-scale); y: (16px * Theme.ui-scale); width: (340px * Theme.ui-scale); height: (36px * Theme.ui-scale); text: "Veloce updates"; font-size: (24px * Theme.ui-scale); font-weight: 700; }
-            IconButton { x: parent.width-(48px * Theme.ui-scale); y: (16px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.update-dialog = false; } }
-            Kicker { x: (20px * Theme.ui-scale); y: (56px * Theme.ui-scale); width: parent.width-(40px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: "INSTALLED / " + root.app-version; }
-            Text { x: (20px * Theme.ui-scale); y: (87px * Theme.ui-scale); width: parent.width-(40px * Theme.ui-scale); height: (79px * Theme.ui-scale); text: root.update-status; font-size: (13px * Theme.ui-scale); color: Theme.muted; wrap: word-wrap; }
+            IconButton { x: parent.width - (48px * Theme.ui-scale); y: (16px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.update-dialog = false; } }
+            Kicker { x: (20px * Theme.ui-scale); y: (56px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: "INSTALLED / " + root.app-version; }
+            Text { x: (20px * Theme.ui-scale); y: (87px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: (79px * Theme.ui-scale); text: root.update-status; font-size: (13px * Theme.ui-scale); color: Theme.muted; wrap: word-wrap; }
             if root.update-stage == 0: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Check for updates"; glyph: @image-url("assets/down.svg"); clicked => { root.check-update(); } }
             if root.update-stage == 2: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Download update"; glyph: @image-url("assets/down.svg"); clicked => { root.download-update(); } }
             if root.update-stage == 4: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Run installer"; glyph: @image-url("assets/check.svg"); clicked => { root.launch-update(); } }
