@@ -91,6 +91,21 @@ def main():
         env = dict(os.environ, VELOCE_YT_DLP=helper, VELOCE_TEST_PIPE_AAC=str(media),
                    VELOCE_TEST_PIPE_DURATION=str(duration), VELOCE_TEST_PIPE_GATE=str(gate))
         env.pop("VELOCE_PIPE_KIB", None)
+        # Test real GUI queue lookahead using a deliberately slow fake resolver.
+        # Verify one launch per track, ready compressed data at promotion, and
+        # removal of a pending track while the current song is still playing.
+        for ids in [("SSSSSSSSSSS", "TTTTTTTTTTT"), ("SSSSSSSSSSS", "TTTTTTTTTTT", "UUUUUUUUUUU")]:
+            log = gate.with_suffix(".launches")
+            log.unlink(missing_ok=True)
+            result = subprocess.run([binary, "gui-prefetch-smoke", *("yt:" + id for id in ids)],
+                                    env=env, capture_output=True, text=True, timeout=35)
+            assert result.returncode == 0 and "gui_prefetch=PASS hits=1" in result.stdout, result
+            hit = re.search(r"audio_prefetch_hit buffered_bytes=(\d+) complete=true", result.stderr)
+            assert hit and int(hit.group(1)) == len(payload), result
+            assert log.read_text().splitlines() == list(ids), result
+            assert "disk_buffer\":true" in result.stdout, result
+            print(result.stdout.strip(), flush=True)
+        print("gui_prefetch_fixture=PASS ready_bytes=pass single_launch=pass stale_removal=pass", flush=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"

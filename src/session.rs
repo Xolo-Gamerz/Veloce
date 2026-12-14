@@ -1,13 +1,13 @@
 //! Single-output interactive streaming queue. At most one audio resolver job.
 use crate::media::{self, Cancel, Entry};
 use crate::playlist::{Playlist, Repeat};
-use veloce::providers::external::RecoveringAudio;
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use veloce::providers::external::RecoveringAudio;
 
 #[path = "seek_cache.rs"]
 mod seek_cache;
@@ -473,7 +473,9 @@ fn run_track_with(
     mut lookahead: Option<(&Mutex<LiveQueue>, &mut Lookahead)>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let started = Instant::now();
-    let prefetched = lookahead.as_mut().and_then(|(_, next)| next.take_for(entry));
+    let prefetched = lookahead
+        .as_mut()
+        .and_then(|(_, next)| next.take_for(entry));
     let prepared = match prefetched {
         Some(pipe) => media::prepare_recovered(pipe, |cancel| control.attach_cancel(cancel)),
         None => media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?,
@@ -492,13 +494,28 @@ fn run_track_with(
     if control.gui {
         eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
     }
-    let decoded = play_track(control, reader, byte_len, hint, device, |position, duration| {
-        if let Some((queue, next)) = lookahead.as_mut() {
-            let transfer_done = may_prefetch
-                && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
-            next.update(queue, entry, position, duration, transfer_done);
-        }
-    });
+    let mut reported = false;
+    let decoded = play_track(
+        control,
+        reader,
+        byte_len,
+        hint,
+        device,
+        |position, duration| {
+            if control.gui && !reported {
+                reported = true;
+                eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
+                if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
+                    eprintln!("audio_resolver_first_byte_ms={ms}");
+                }
+            }
+            if let Some((queue, next)) = lookahead.as_mut() {
+                let transfer_done = may_prefetch
+                    && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
+                next.update(queue, entry, position, duration, transfer_done);
+            }
+        },
+    );
     if control.action() != Action::Run {
         return Ok(None);
     }
@@ -833,7 +850,10 @@ impl Lookahead {
         duration: Option<u64>,
         transfer_done: bool,
     ) {
-        if self.checked.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
+        if self
+            .checked
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+        {
             return;
         }
         self.checked = Some(Instant::now());
@@ -845,8 +865,13 @@ impl Lookahead {
             {
                 (None, duration)
             } else {
-                let duration = duration.or_else(|| q.list.current.as_ref().and_then(|i| i.duration_ms));
-                let candidate = q.list.upcoming.front().map(|item| &item.entry)
+                let duration =
+                    duration.or_else(|| q.list.current.as_ref().and_then(|i| i.duration_ms));
+                let candidate = q
+                    .list
+                    .upcoming
+                    .front()
+                    .map(|item| &item.entry)
                     .filter(|entry| matches!(entry, Entry::External(_)))
                     .cloned();
                 (candidate, duration)
@@ -857,7 +882,8 @@ impl Lookahead {
             self.next = None;
             self.attempted = None;
         }
-        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
+        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000)
+        {
             return;
         }
         if let Some(Entry::External(id)) = candidate.as_ref()
@@ -937,19 +963,39 @@ fn run_gui_queue(
 
 /// Test the exact GUI queue (with a fake resolver in CI), without a physical device.
 pub fn prefetch_smoke(entries: Vec<Entry>) -> crate::Result<()> {
-    if entries.len() != 2 {
-        return Err("prefetch probe requires two external fixtures".into());
+    if !(2..=3).contains(&entries.len()) {
+        return Err("prefetch probe requires two or three external fixtures".into());
     }
+    let removed = (entries.len() == 3).then(|| entries[1].clone());
+    let last = entries.last().unwrap().clone();
+    let mut removed_once = false;
     let playback = GuiPlayback::start(Playlist::from_entries(entries), 0.5, true);
     let started = Instant::now();
     loop {
         let snapshot = playback.snapshot();
+        if let Some(entry) = &removed
+            && !removed_once
+            && snapshot.decoded_ms >= 750
+        {
+            playback.edit(false, |list| list.remove(entry));
+            removed_once = true;
+        }
         match snapshot.phase {
             PlaybackPhase::Finished => {
-                if snapshot.prefetch_hits != 1 || snapshot.skipped != 0 {
+                if snapshot.prefetch_hits != 1
+                    || snapshot.skipped != 0
+                    || snapshot.list.history.front().is_none_or(|i| i.entry != last)
+                    || removed.as_ref().is_some_and(|entry| {
+                        snapshot.list.history.iter().any(|i| &i.entry == entry)
+                    })
+                {
                     return Err("prefetch was not promoted exactly once".into());
                 }
-                println!("gui_prefetch=PASS hits={} elapsed_ms={}", snapshot.prefetch_hits, started.elapsed().as_millis());
+                println!(
+                    "gui_prefetch=PASS hits={} elapsed_ms={} removed={removed_once}",
+                    snapshot.prefetch_hits,
+                    started.elapsed().as_millis()
+                );
                 return Ok(());
             }
             PlaybackPhase::Failed(reason) => return Err(reason.into()),

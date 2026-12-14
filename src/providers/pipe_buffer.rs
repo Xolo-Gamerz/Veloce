@@ -121,10 +121,11 @@ impl Buffer {
         match self {
             Self::Ram(queue) => {
                 let (first, second) = queue.as_slices();
-                let split = output.len().min(first.len());
+                let n = output.len();
+                let split = n.min(first.len());
                 output[..split].copy_from_slice(&first[..split]);
-                output[split..].copy_from_slice(&second[..output.len() - split]);
-                queue.drain(..output.len());
+                output[split..].copy_from_slice(&second[..n - split]);
+                queue.drain(..n);
                 Ok(())
             }
             Self::Disk(queue) => queue.pop(output),
@@ -166,7 +167,10 @@ impl PipeAudioReader {
     }
 
     pub(super) fn new_disk(capacity: usize) -> io::Result<Self> {
-        Ok(Self::with_buffer(capacity, Buffer::Disk(DiskRing::new(capacity)?)))
+        Ok(Self::with_buffer(
+            capacity,
+            Buffer::Disk(DiskRing::new(capacity)?),
+        ))
     }
 
     fn with_buffer(capacity: usize, queue: Buffer) -> Self {
@@ -204,6 +208,15 @@ impl PipeAudioReader {
 
     pub(super) fn is_cancelled(&self) -> bool {
         self.shared.state.lock().unwrap().cancelled
+    }
+
+    pub fn first_byte_ms(&self) -> Option<u128> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .first_byte
+            .map(|t| t.as_millis())
     }
 
     pub fn producer_eof(&self) -> bool {

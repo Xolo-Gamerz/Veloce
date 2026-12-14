@@ -132,6 +132,7 @@ struct State {
     remote_results: Vec<CollectionRef>,
     remote_job: Option<(String, String, mpsc::Receiver<Result<Vec<u8>, String>>)>,
     remote_pending: Option<(String, String)>,
+    remote_cache: VecDeque<(String,String,Instant,Vec<u8>)>,
     detail_status: String,
     library_page: usize,
     library_filter: String,
@@ -173,7 +174,7 @@ impl State {
             list: Playlist::from_entries(entries), playback: None, snapshot: None, resume_ms: 0, last_checkpoint: Instant::now(), checkpoint_digest: None, volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
-            saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
+            saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None, remote_cache: VecDeque::new(),
             detail_status: String::new(), library_page: 0, library_filter: String::new(), sort_mode: 0, playlist_item: None, cover_job: None,
             deferred_render: false, autoplay: !fixture, autoplay_seen: Vec::new(),
             shelf_groups: Vec::new(), back_pages: Vec::new(), forward_pages: Vec::new(),
@@ -489,6 +490,10 @@ impl State {
         let fixture = self.fixture;
         let request = (mode.clone(), value.clone());
         self.remote_job = Some((mode, value, rx));
+        if let Some((_,_,_,bytes)) = self.remote_cache.iter().rev().find(|(m,v,at,_)| m == &request.0 && v == &request.1 && at.elapsed() < Duration::from_secs(300)) {
+            let _ = tx.send(Ok(bytes.clone()));
+            return;
+        }
         std::thread::spawn(move || {
             let result = veloce::providers::external::collection_request(&request.0, &request.1, fixture)
                 .map_err(|e| format!("Collection unavailable: {e:?}"));
@@ -504,6 +509,11 @@ impl State {
         });
         let Some((mode, value, result)) = result else { return false };
         self.remote_job = None;
+        if matches!(mode.as_str(),"albums"|"artists"|"playlists"|"song-album") && let Ok(bytes) = &result && bytes.len() <= 32*1024 && catalog::decode_collections(bytes).is_ok() {
+            self.remote_cache.retain(|(m,v,_,_)| m != &mode || v != &value);
+            self.remote_cache.push_back((mode.clone(),value.clone(),Instant::now(),bytes.clone()));
+            while self.remote_cache.len() > 8 { self.remote_cache.pop_front(); }
+        }
         let latest = self.remote_pending.as_ref().is_some_and(|p| p.0 == mode && p.1 == value);
         if latest {
             self.remote_pending = None;
