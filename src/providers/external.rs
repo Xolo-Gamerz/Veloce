@@ -32,6 +32,7 @@ static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
 // One metadata-only search can coexist with the audio resolver. Never
 // acquire both locks: search must not wait for a streaming FIFO to drain.
 static SEARCH_FLIGHT: Mutex<()> = Mutex::new(());
+static SUGGEST_FLIGHT: Mutex<()> = Mutex::new(());
 const LIMIT: usize = 32 * 1024;
 const SEARCH_TEMPLATE: &str = include_str!("search_template.txt");
 const INJECTED_EXIT: u32 = 0x5645;
@@ -898,7 +899,15 @@ pub fn search_music(query: &str, fixture: bool) -> Result<super::catalog::Catalo
 pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<u8>> {
     if !matches!(
         mode,
-        "albums" | "playlists" | "album-tracks" | "playlist-tracks"
+        "albums"
+            | "playlists"
+            | "artists"
+            | "album-tracks"
+            | "playlist-tracks"
+            | "artist-tracks"
+            | "song-search"
+            | "song-album"
+            | "suggestions"
     ) || !super::catalog::valid_query(value)
     {
         return Err(ProviderError::InvalidInput);
@@ -913,11 +922,19 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
         })
         .arg(mode)
         .arg(value);
-    let limit = if matches!(mode, "album-tracks" | "playlist-tracks") {
+    let limit = if matches!(
+        mode,
+        "album-tracks" | "playlist-tracks" | "artist-tracks" | "song-search"
+    ) {
         super::catalog::MAX_COLLECTION_WIRE_BYTES
     } else {
         LIMIT
     };
+    if mode == "suggestions" {
+        return Ok(
+            execute_bounded(command, Duration::from_secs(6), &SUGGEST_FLIGHT, limit)?.stdout,
+        );
+    }
     Ok(execute_bounded(command, TIMEOUT, &SEARCH_FLIGHT, limit)?.stdout)
 }
 

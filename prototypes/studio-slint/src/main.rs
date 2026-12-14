@@ -94,6 +94,7 @@ impl State {
         ui.set_description(desc.into());
         ui.set_list_title(list.into());
         ui.set_songs(self.rows(ids));
+        ui.set_top_result(Track { id: -1, ..Default::default() });
         ui.set_picks(self.rows([0,1,2,3]));
         ui.set_drawer_songs(self.rows(if ui.get_history_tab() { self.history.clone() } else { self.queue.clone() }));
         ui.set_current(self.row(self.current));

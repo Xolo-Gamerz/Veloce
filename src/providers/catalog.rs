@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 
 pub const MAX_SONGS: usize = 20;
 const MAX_WIRE_BYTES: usize = 32 * 1024;
-pub const MAX_COLLECTION_TRACKS: usize = 1024;
-pub const MAX_COLLECTION_WIRE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_COLLECTION_TRACKS: usize = 10_000;
+pub const MAX_COLLECTION_WIRE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SEARCH_RESULTS: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Song {
@@ -172,9 +173,10 @@ fn decode_bounded(bytes: &[u8], count: usize, limit: usize) -> Result<CatalogRep
         return Err(ProviderError::ResolverOutputTooLarge);
     }
     let mut songs = Vec::<Song>::new();
+    let mut seen = std::collections::HashSet::new();
     for row in rows {
         let song = parse_song(row).ok_or(ProviderError::InvalidResponse)?;
-        if !songs.iter().any(|s| s.id == song.id) {
+        if seen.insert(song.id.clone()) {
             songs.push(song);
         }
     }
@@ -196,8 +198,9 @@ fn project_bounded(
     limit: usize,
 ) -> Vec<Song> {
     let mut songs = Vec::<Song>::new();
+    let mut seen = std::collections::HashSet::new();
     for t in items {
-        if !t.track_type.is_track() || !valid_id(&t.id) || songs.iter().any(|s| s.id == t.id) {
+        if !t.track_type.is_track() || !valid_id(&t.id) || !seen.insert(t.id.clone()) {
             continue;
         }
         let title = text(&t.name);
@@ -325,13 +328,26 @@ pub fn collection_id(id: &str, album: bool) -> bool {
             || id.starts_with("OLAK")
             || id.starts_with("RD")
             || id.starts_with("VL")
+            || artist_id(id)
     }) && id.len() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+pub fn artist_id(id: &str) -> bool {
+    id.starts_with("UC")
+        && id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 impl CollectionRef {
+    pub fn is_artist(&self) -> bool {
+        !self.album && artist_id(&self.id)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"id": self.id, "album": self.album, "title": self.title,
             "artist": self.artist, "artwork": self.artwork})
@@ -464,12 +480,16 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
             let q = client.query().unauthenticated();
             let tracks = if album {
                 q.music_album(id).await?.tracks
+            } else if artist_id(id) {
+                q.music_artist(id, false).await?.tracks
             } else {
                 let mut playlist = q.music_playlist(id).await?;
-                playlist
-                    .tracks
-                    .extend_limit(&q, MAX_COLLECTION_TRACKS)
-                    .await?;
+                // Keep the available prefix when a continuation is slow or unavailable.
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS),
+                )
+                .await;
                 playlist.tracks.items
             };
             Ok::<_, rustypipe::error::Error>(project_bounded(tracks, MAX_COLLECTION_TRACKS))
@@ -483,6 +503,164 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
 #[cfg(not(feature = "catalog"))]
 pub fn collection_tracks(_id: &str, _album: bool) -> Result<Vec<Song>> {
     Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn search_more(query: &str) -> Result<Vec<Song>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            let q = client.query().unauthenticated();
+            let mut rows = q.music_search_tracks(query).await?;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                rows.items.extend_limit(&q, MAX_SEARCH_RESULTS),
+            )
+            .await;
+            Ok::<_, rustypipe::error::Error>(project_bounded(
+                rows.items.items,
+                MAX_SEARCH_RESULTS,
+            ))
+        })
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(|_| ProviderError::InvalidResponse)
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn search_more(_query: &str) -> Result<Vec<Song>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn search_artists(query: &str) -> Result<Vec<CollectionRef>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let rows = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.query().unauthenticated().music_search_artists(query),
+        )
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(|_| ProviderError::InvalidResponse)?;
+        Ok(rows
+            .items
+            .items
+            .into_iter()
+            .take(MAX_SONGS)
+            .filter_map(|a| {
+                CollectionRef::from_json(&json!({
+                    "id": a.id, "album": false, "title": a.name,
+                    "artist": "Artist", "artwork": null
+                }))
+            })
+            .collect())
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn search_artists(_query: &str) -> Result<Vec<CollectionRef>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn song_album(id: &str) -> Result<Vec<CollectionRef>> {
+    if !valid_id(id) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let details = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            client.query().unauthenticated().music_details(id),
+        )
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(|_| ProviderError::InvalidResponse)?;
+        Ok(details
+            .track
+            .album
+            .and_then(|a| {
+                CollectionRef::from_json(&json!({
+                    "id": a.id, "album": true, "title": a.name,
+                    "artist": "Album", "artwork": null
+                }))
+            })
+            .into_iter()
+            .collect())
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn song_album(_id: &str) -> Result<Vec<CollectionRef>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn suggestions(query: &str) -> Result<Vec<String>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            client.query().unauthenticated().music_search_suggestion(query),
+        )
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?
+        .map_err(|_| ProviderError::InvalidResponse)?;
+        Ok(result.terms.into_iter().map(|s| text(&s)).take(6).collect())
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn suggestions(_query: &str) -> Result<Vec<String>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+pub fn encode_suggestions(result: Result<Vec<String>>) -> String {
+    match result {
+        Ok(terms) => json!({"version":1,"terms":terms.into_iter().take(6).map(|s| text(&s)).collect::<Vec<_>>() }).to_string(),
+        Err(error) => json!({"version":1,"error":error.to_string()}).to_string(),
+    }
+}
+
+pub fn decode_suggestions(bytes: &[u8]) -> Result<Vec<String>> {
+    if bytes.len() > MAX_WIRE_BYTES {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
+    if value["version"].as_u64() != Some(1) {
+        return Err(ProviderError::UnsupportedCatalogVersion);
+    }
+    let terms = value["terms"].as_array().ok_or(ProviderError::InvalidResponse)?;
+    if terms.len() > 6 {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
+    Ok(terms
+        .iter()
+        .filter_map(Value::as_str)
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
+pub fn artist_fixture() -> Vec<CollectionRef> {
+    vec![CollectionRef {
+        id: "UC1234567890123456789012".to_owned(),
+        album: false,
+        title: "Fixture artist".to_owned(),
+        artist: "Artist".to_owned(),
+        artwork: None,
+    }]
 }
 
 pub fn collection_fixture(album: bool) -> Vec<CollectionRef> {
@@ -503,6 +681,17 @@ pub fn collection_fixture(album: bool) -> Vec<CollectionRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artist_and_suggestion_protocols_are_bounded() {
+        let artist = artist_fixture();
+        assert!(artist[0].is_artist());
+        let wire = encode_collections(Ok(artist));
+        assert!(decode_collections(wire.as_bytes()).unwrap()[0].is_artist());
+        let wire = encode_suggestions(Ok(vec!["music".to_owned(); 20]));
+        assert_eq!(decode_suggestions(wire.as_bytes()).unwrap().len(), 6);
+        assert!(decode_suggestions(br#"{"version":2,"terms":[]}"#).is_err());
+    }
+
     #[test]
     fn collection_tracks_have_separate_bounded_wire() {
         let tracks: Vec<_> = (0..100)

@@ -151,7 +151,39 @@ fn run() -> Result<()> {
                 };
                 println!("{}", catalog::encode_collections(result));
             }
-            Some("album-tracks" | "playlist-tracks") => {
+            Some("artists") => {
+                let result = if fixture {
+                    Ok(catalog::artist_fixture())
+                } else {
+                    catalog::search_artists(value)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("song-album") => {
+                let result = if fixture {
+                    Ok(catalog::collection_fixture(true))
+                } else {
+                    catalog::song_album(value)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("suggestions") => {
+                let result = if fixture {
+                    Ok(vec![format!("{value} music")])
+                } else {
+                    catalog::suggestions(value)
+                };
+                println!("{}", catalog::encode_suggestions(result));
+            }
+            Some("song-search") => {
+                let result = if fixture {
+                    catalog::fixture()
+                } else {
+                    catalog::search_more(value)
+                };
+                println!("{}", catalog::encode_collection_tracks(result));
+            }
+            Some("album-tracks" | "playlist-tracks" | "artist-tracks") => {
                 let result = if fixture {
                     catalog::fixture()
                 } else {
