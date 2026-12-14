@@ -7,7 +7,7 @@ use reqwest::header::{
 use std::future::{Future, poll_fn};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -15,6 +15,56 @@ const BLOCK: u64 = 64 * 1024;
 const RETRIES_PER_BLOCK: u64 = 2;
 const TOTAL_RETRIES: u64 = 16;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+// The open catalogue contains large PCM recordings. Keep a full-speed
+// decoder from bursting through dozens of ranges on the shared media host.
+// See https://wikitech.wikimedia.org/wiki/Robot_policy#Robot_policy
+const COMMONS_BLOCK: u64 = 512 * 1024;
+const COMMONS_INTERVAL: Duration = Duration::from_secs(1);
+
+fn commons(url: &reqwest::Url) -> bool {
+    url.host_str() == Some("upload.wikimedia.org")
+}
+
+/// Serialize Commons range requests across desktop playback, prefetch and
+/// catalogue diagnostics. Only transport workers wait here. Other hosts bypass
+/// the gate. Never turn a denial into a retry.
+pub fn with_media_slot<T>(
+    url: &reqwest::Url,
+    cancel: Option<&Cancellation>,
+    send: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    if !commons(url) {
+        return send();
+    }
+    static LAST_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    loop {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
+        let mut last = match LAST_START.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+        };
+        let delay = last.map_or(Duration::ZERO, |time| {
+            COMMONS_INTERVAL.saturating_sub(time.elapsed())
+        });
+        if delay.is_zero() {
+            *last = Some(std::time::Instant::now());
+            return send();
+        }
+        drop(last);
+        std::thread::sleep(if cancel.is_some() {
+            delay.min(Duration::from_millis(20))
+        } else {
+            delay
+        });
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
@@ -119,7 +169,7 @@ impl ResumableReader {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(REQUEST_TIMEOUT)
-            .user_agent("Sondle/0.1");
+            .user_agent("Sondle/0.1 (https://github.com/anurag-05-cmd/sondle)");
         if local {
             builder = builder.no_proxy();
         }
@@ -158,14 +208,16 @@ impl ResumableReader {
             self.cancel.check()?;
             self.metrics.requests += 1;
             let cancel = self.cancel.clone();
-            let result = self.runtime.block_on(cancel.run(fetch_block(
-                &self.client,
-                &self.url,
-                self.offset,
-                &mut self.identity,
-                self.pending.get_mut(),
-                &mut self.metrics,
-            )));
+            let result = with_media_slot(&self.url, Some(&cancel), || {
+                self.runtime.block_on(cancel.run(fetch_block(
+                    &self.client,
+                    &self.url,
+                    self.offset,
+                    &mut self.identity,
+                    self.pending.get_mut(),
+                    &mut self.metrics,
+                )))
+            });
             match result {
                 Ok(()) => {
                     self.block_start = self.offset;
@@ -199,8 +251,9 @@ async fn fetch_block(
     metrics: &mut Metrics,
 ) -> io::Result<()> {
     bytes.clear();
+    let block = if commons(url) { COMMONS_BLOCK } else { BLOCK };
     let end = start
-        .saturating_add(BLOCK - 1)
+        .saturating_add(block - 1)
         .min(identity.as_ref().map_or(u64::MAX, |(total, _)| total - 1));
     let mut request = client
         .get(url.clone())
@@ -267,7 +320,7 @@ async fn fetch_block(
         *identity = Some((total, tag.clone()));
     }
     // A fragmented first response should never grow the buffer past one block.
-    // The validated span above bounds expected by BLOCK.
+    // The validated span above bounds expected by the selected block size.
     bytes.reserve_exact(expected as usize);
     while let Some(chunk) = match response.chunk().await {
         Ok(chunk) => chunk,
@@ -346,6 +399,24 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
     use std::time::Instant;
+
+    #[test]
+    fn commons_requests_are_serialized_cancellable_and_host_specific() {
+        let media = reqwest::Url::parse("https://upload.wikimedia.org/a.wav").unwrap();
+        let other = reqwest::Url::parse("https://upload.wikimedia.org.example.org/a").unwrap();
+        let token = Cancellation::default();
+        let started = Instant::now();
+        with_media_slot(&media, None, || {
+            token.cancel();
+            let err = with_media_slot(&media, Some(&token), || Ok(())).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+            assert!(with_media_slot(&other, None, || Ok(())).is_ok());
+            Ok(())
+        })
+        .unwrap();
+        with_media_slot(&media, None, || Ok(())).unwrap();
+        assert!(started.elapsed() >= COMMONS_INTERVAL);
+    }
 
     #[test]
     fn length_probe_and_short_seeks_reuse_verified_bytes() {
