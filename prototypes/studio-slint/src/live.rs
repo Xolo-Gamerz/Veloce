@@ -1470,7 +1470,7 @@ pub fn drag_probe(path: OsString) -> crate::Result<()> {
                 "x":ui.get_layout_song_x(),"top":ui.get_layout_song_top(),
                 "pitch":ui.get_layout_song_pitch(),"height":ui.get_layout_song_height(),
                 "zoom":ui.get_ui_zoom(),"dragging":ui.get_reordering(),
-                "rows":ui.get_songs().row_count(),"page":ui.get_page()
+                "rows":slint::Model::row_count(&ui.get_songs()),"page":ui.get_page()
             }).to_string();
             if data != last {
                 let temp = report.with_extension("tmp");
