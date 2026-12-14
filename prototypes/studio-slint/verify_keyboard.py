@@ -13,6 +13,7 @@ CALLBACK = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 user.EnumWindows.argtypes = [CALLBACK, W.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
 user.IsWindowVisible.argtypes = [W.HWND]
+user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
 user.SetWindowPos.argtypes = [W.HWND,W.HWND,C.c_int,C.c_int,C.c_int,C.c_int,W.UINT]
 user.SetForegroundWindow.argtypes = [W.HWND]
 user.GetForegroundWindow.restype = W.HWND
@@ -37,7 +38,9 @@ def window_for(pid):
         owner = W.DWORD()
         user.GetWindowThreadProcessId(hwnd,C.byref(owner))
         if owner.value == pid and user.IsWindowVisible(hwnd):
-            windows.append(hwnd)
+            rect = W.RECT()
+            if user.GetClientRect(hwnd, C.byref(rect)) and rect.right > 0 and rect.bottom > 0:
+                windows.append(hwnd)
         return True
     user.EnumWindows(visit,0)
     return windows[0] if windows else None
