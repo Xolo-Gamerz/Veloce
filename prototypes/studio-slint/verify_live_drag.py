@@ -30,7 +30,11 @@ def window_for(pid):
     def visit(hwnd,_):
         owner=W.DWORD()
         user.GetWindowThreadProcessId(hwnd,C.byref(owner))
-        if owner.value==pid and user.IsWindowVisible(hwnd): found.append(hwnd)
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            # Ignore zero-area helper windows and wait for the actual client.
+            rect = W.RECT()
+            if user.GetClientRect(hwnd, C.byref(rect)) and rect.right > 0 and rect.bottom > 0:
+                found.append(hwnd)
         return True
     user.EnumWindows(visit,0)
     return found[0] if found else None
