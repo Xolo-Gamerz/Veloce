@@ -125,6 +125,9 @@ struct State {
     detail_status: String,
     library_page: usize,
     playlist_item: Option<Item>,
+    shelf_groups: Vec<Group>,
+    back_pages: Vec<(i32, Option<Group>)>,
+    forward_pages: Vec<(i32, Option<Group>)>,
     groups: Vec<Group>,
     detail: Option<Group>,
     registry: Vec<Item>,
@@ -149,6 +152,7 @@ impl State {
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
             detail_status: String::new(), library_page: 0, playlist_item: None,
+            shelf_groups: Vec::new(), back_pages: Vec::new(), forward_pages: Vec::new(),
             search: None, wanted_query: None, search_status: "Search for songs, artists or albums.".into(),
             notice_until: None, seek_pending: None, library_path, fixture,
         };
@@ -452,8 +456,73 @@ impl State {
         }.max(1)
     }
 
+    fn group_row(&mut self, id: i32, g: &Group) -> Collection {
+        let cover = if self.fixture { None } else {
+            self.artwork.get(g.remote.as_ref().and_then(|r| r.artwork.clone()).or_else(|| g.items.first().and_then(cover_key)), 160)
+        };
+        Collection { id, title: g.name.as_str().into(), subtitle: g.subtitle.as_str().into(), art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default() }
+    }
+
+    fn open_group(&mut self, ui: &Studio, g: Group) {
+        self.remember_page(ui);
+        if let Some(remote) = &g.remote {
+            self.detail_status = "Loading collection...".into();
+            self.request_remote(if remote.album { "album-tracks" } else { "playlist-tracks" }, &remote.id);
+        }
+        ui.set_detail_name(g.name.as_str().into());
+        self.detail = Some(g);
+        ui.set_page(7);
+        ui.invoke_scroll_to_top();
+    }
+
+    fn remember_page(&mut self, ui: &Studio) {
+        self.back_pages.push((ui.get_page(), self.detail.clone()));
+        if self.back_pages.len() > 24 { self.back_pages.remove(0); }
+        self.forward_pages.clear();
+    }
+
+    fn restore_page(&mut self, ui: &Studio, forward: bool) {
+        let current = (ui.get_page(), self.detail.clone());
+        let target = if forward { self.forward_pages.pop() } else { self.back_pages.pop() };
+        if let Some((page, detail)) = target {
+            if forward { self.back_pages.push(current); } else { self.forward_pages.push(current); }
+            self.detail = detail;
+            self.library_page = 0;
+            self.remote_pending = None;
+            if let Some(g) = &self.detail {
+                ui.set_detail_name(g.name.as_str().into());
+                if let Some(r) = g.remote.clone() {
+                    self.detail_status = format!("{} available songs", g.items.len());
+                    if g.items.is_empty() { self.request_remote(if r.album { "album-tracks" } else { "playlist-tracks" }, &r.id); }
+                }
+            }
+            ui.set_page(page);
+            ui.invoke_scroll_to_top();
+        }
+    }
+
+    fn local_group(&self, index: usize) -> Option<Group> {
+        let p = self.playlists.get(index)?;
+        Some(Group { name: p.name.clone(), subtitle: format!("{} tracks",p.items.len()), items: p.items.clone(), saved: Some(index), remote: None })
+    }
+
+    fn play_items(&mut self, ui: &Studio, items: Vec<Item>, shuffle: bool) {
+        if let Some(first) = items.first().cloned() {
+            self.edit(true, |list| {
+                list.upcoming.clear();
+                let switched = list.play_now(first);
+                list.shuffle = shuffle;
+                for item in items.into_iter().skip(1) { list.add(item); }
+                switched
+            });
+            self.start();
+            self.save(ui);
+        }
+    }
+
     fn render(&mut self, ui: &Studio) {
         self.artwork.begin();
+        let menu_item = if ui.get_song_menu() { self.item(ui.get_menu_track().id) } else { None };
         self.registry.clear();
         let page = ui.get_page();
         self.library_page = self.library_page.min(self.page_count(page) - 1);
@@ -470,17 +539,24 @@ impl State {
             |item| self.row(item, 160),
         );
         ui.set_hero(hero);
+        let next = self.list.upcoming.front().cloned().map_or_else(|| Track { id: -1, art: -1, ..Default::default() }, |item| self.row(&item,96));
+        ui.set_next_song(next);
+        ui.set_queue_count(self.list.upcoming.len() as i32);
+        ui.set_like_count(self.likes.len() as i32);
+        ui.set_can_back(!self.back_pages.is_empty());
+        ui.set_can_forward(!self.forward_pages.is_empty());
         let drawer: Vec<_> = if ui.get_history_tab() { self.list.history.iter().cloned().collect() }
             else { self.list.upcoming.iter().cloned().collect() };
         ui.set_drawer_songs(self.rows(drawer, 96));
-        let picks: Vec<_> = self.list.history.iter().take(4).cloned().collect();
-        ui.set_picks(self.rows(picks, 160));
+        let mut picks = Vec::<Item>::new();
+        if page == 0 { for i in self.list.history.iter().chain(self.likes.iter()) { if picks.len() == 6 { break; } if !picks.iter().any(|x| x.entry == i.entry) && !current_item.as_ref().is_some_and(|c| c.entry == i.entry) { picks.push(i.clone()); } } }
+        ui.set_picks(self.rows(picks, 96));
         let items = match page {
             1 => self.results.iter().map(|r| r.item.clone()).collect(),
             2 | 8 => self.list.upcoming.iter().cloned().collect(),
             3 => self.list.history.iter().cloned().collect(),
             4 => self.likes.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
-            5 | 6 | 9 | 10 => Vec::new(),
+            0 | 5 | 6 | 9 | 10 | 11 => Vec::new(),
             7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.clone()),
             _ => self.list.history.iter().cloned().collect(),
         };
@@ -504,13 +580,32 @@ impl State {
             }
         }).collect();
         ui.set_collections(ModelRc::new(VecModel::from(collections)));
+        let shortcuts: Vec<_> = (0..self.playlists.len().min(5)).filter_map(|i| self.local_group(i).map(|g| (i,g))).collect();
+        let shortcut_rows: Vec<_> = shortcuts.iter().map(|(i,g)| self.group_row(*i as i32,g)).collect();
+        ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
+        self.shelf_groups = if page == 0 {
+            (0..self.playlists.len()).filter_map(|i| self.local_group(i)).chain(self.saved_collections.iter().map(Self::remote_group)).take(6).collect()
+        } else { Vec::new() };
+        let shelf = self.shelf_groups.clone();
+        let shelf_rows: Vec<_> = shelf.iter().enumerate().map(|(i,g)| self.group_row(i as i32,g)).collect();
+        ui.set_shelf(ModelRc::new(VecModel::from(shelf_rows)));
+        let detail = self.detail.clone();
+        let detail_art = if let Some(g) = &detail {
+            let cover = if self.fixture { None } else { self.artwork.get(g.remote.as_ref().and_then(|r| r.artwork.clone()).or_else(|| g.items.first().and_then(cover_key)),160) };
+            Track { id: -1, art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default(), ..Default::default() }
+        } else { Track { id: -1, art: -1, ..Default::default() } };
+        ui.set_detail_art(detail_art);
+        let detail_items = if page == 4 { self.likes.as_slice() } else { detail.as_ref().map_or(&[][..], |g| g.items.as_slice()) };
+        ui.set_detail_count(detail_items.len() as i32);
+        ui.set_detail_minutes((detail_items.iter().filter_map(|i| i.duration_ms).sum::<u64>()/60000).min(i32::MAX as u64) as i32);
+        ui.set_detail_kind(if detail.as_ref().is_some_and(|g| g.saved.is_some()) { "PERSONAL MIX" } else if detail.as_ref().and_then(|g| g.remote.as_ref()).is_some_and(|r| r.album) { "ALBUM / LINER NOTES" } else { "PUBLIC PLAYLIST" }.into());
         let (heading, desc, title) = match page {
-            1 => ("Search", self.search_status.as_str(), "Songs"),
-            2 => ("Your queue", "Upcoming tracks only.", "Up next"),
+            1 => ("Explore", self.search_status.as_str(), "Songs"),
+            2 => ("On deck.", "Change the order without interrupting the current song.", "Up next"),
             3 => ("History", "Recently played songs.", "Recently played"),
             4 => ("Liked songs", "Saved music.", "Songs"),
-            5 => ("Albums", "Your saved albums. Find more in Search.", ""),
-            6 => ("Playlists", "Create your own playlists or save public ones from Search.", ""),
+            5 => ("The album shelf.", "Records worth returning to.", ""),
+            6 => ("Your crates.", "Personal mixes and public collections, together.", ""),
             9 => ("Search albums", self.search_status.as_str(), ""),
             10 => ("Search playlists", self.search_status.as_str(), ""),
             7 => (self.detail.as_ref().map_or("Collection", |g| g.name.as_str()),
@@ -531,6 +626,7 @@ impl State {
         ui.set_liked(current_item.as_ref().is_some_and(|q| self.likes.iter().any(|i| i.entry == q.entry)));
         ui.set_shuffle(self.list.shuffle);
         ui.set_repeat_mode(repeat_mode(self.list.repeat));
+        if let Some(item) = menu_item { let track = self.row(&item,96); ui.set_menu_track(track); }
         self.transport(ui);
     }
 
@@ -627,9 +723,39 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }};
     }
     action!(on_navigate, |s,w,page| {
-        w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.library_page = 0; s.remote_pending = None; w.set_playlist_picker(false); w.set_confirm_delete(false);
+        if page != w.get_page() { s.remember_page(&w); } w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.library_page = 0; s.remote_pending = None; w.set_playlist_picker(false); w.set_confirm_delete(false);
     });
-    action!(on_search, |s,w,query| { s.search(&w, query.to_string()); });
+    action!(on_search, |s,w,query| { if !matches!(w.get_page(),1|9|10) { s.remember_page(&w); } s.search(&w, query.to_string()); });
+    action!(on_back, |s,w| { s.restore_page(&w,false); });
+    action!(on_forward, |s,w| { s.restore_page(&w,true); });
+    action!(on_open_shortcut, |s,w,id| { if let Some(g) = usize::try_from(id).ok().and_then(|i| s.local_group(i)) { s.open_group(&w,g); } });
+    action!(on_open_shelf, |s,w,id| { if let Some(g) = usize::try_from(id).ok().and_then(|i| s.shelf_groups.get(i)).cloned() { s.open_group(&w,g); } });
+    action!(on_play_next, |s,w,id| {
+        if let Some(item) = s.item(id) {
+            s.edit(false, |list| {
+                if list.current.as_ref().is_some_and(|i| i.entry == item.entry) { return false; }
+                if let Some(pos) = list.upcoming.iter().position(|i| i.entry == item.entry) {
+                    list.upcoming.remove(pos);
+                } else if list.upcoming.len() >= crate::playlist::LIMIT { return false; }
+                list.upcoming.push_front(item);
+                true
+            });
+        }
+    });
+    action!(on_move_queue, |s,w,id,step| {
+        if let Some(item) = s.item(id) {
+            s.edit(false, |list| {
+                let Some(i) = list.upcoming.iter().position(|x| x.entry == item.entry) else { return false };
+                let Some(j) = i.checked_add_signed(step.signum() as isize) else { return false };
+                if j >= list.upcoming.len() || i == j { return false; }
+                list.upcoming.swap(i,j);
+                true
+            });
+        }
+    });
+    action!(on_clear_queue, |s,w| { s.edit(false, |list| { list.upcoming.clear(); true }); });
+    action!(on_play_liked, |s,w,shuffle| { let items = s.likes.iter().take(crate::playlist::LIMIT+1).cloned().collect(); s.play_items(&w,items,shuffle); });
+    action!(on_shuffle_collection, |s,w| { if let Some(g) = s.detail.clone() { s.play_items(&w,g.items,true); } });
     action!(on_search_kind, |s,w,kind| {
         w.set_page(match kind { 1 => 9, 2 => 10, _ => 1 });
         s.detail = None;
@@ -678,12 +804,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     });
     action!(on_select_collection, |s,w,id| {
         if let Some(g) = usize::try_from(id).ok().and_then(|i| s.groups.get(i)).cloned() {
-            if let Some(remote) = &g.remote {
-                s.detail_status = "Loading collection...".into();
-                s.request_remote(if remote.album { "album-tracks" } else { "playlist-tracks" }, &remote.id);
-            }
-            w.set_detail_name(g.name.as_str().into());
-            s.detail = Some(g); w.set_page(7); w.invoke_scroll_to_top();
+            s.open_group(&w,g);
         }
     });
     action!(on_save_collection, |s,w| {
@@ -905,6 +1026,29 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_delete_playlist();
     assert_eq!(ui.get_collections().row_count(), 1);
     println!("studio_library_roundtrip=PASS");
+    ui.invoke_navigate(1);
+    ui.invoke_search("fixture".into());
+    let started = Instant::now();
+    while ui.get_songs().row_count() == 0 {
+        state.borrow_mut().poll(&ui);
+        if started.elapsed() > Duration::from_secs(10) { return Err("queue fixture timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ui.invoke_queue_track(ui.get_songs().row_data(0).unwrap().id);
+    ui.invoke_open_source(path.to_string_lossy().into_owned().into(), false);
+    ui.invoke_navigate(2);
+    assert_eq!(ui.get_songs().row_count(),2);
+    let second = ui.get_songs().row_data(1).unwrap().id;
+    ui.invoke_move_queue(second,-1);
+    assert!(matches!(&state.borrow().list.upcoming[0].entry, Entry::File(_)));
+    ui.invoke_clear_queue();
+    assert_eq!(ui.get_songs().row_count(),0);
+    ui.invoke_navigate(11);
+    ui.invoke_back();
+    assert_eq!(ui.get_page(),2);
+    ui.invoke_forward();
+    assert_eq!(ui.get_page(),11);
+    println!("sidecar_queue_and_navigation=PASS");
     ui.invoke_cycle_repeat();
     assert_eq!(ui.get_repeat_mode(), 1);
     ui.invoke_open_source(path.to_string_lossy().into_owned().into(), true);

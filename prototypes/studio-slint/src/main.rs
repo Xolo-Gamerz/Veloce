@@ -55,6 +55,7 @@ impl State {
     fn row(&self, id: i32) -> Track {
         let mut row = self.tracks[id as usize].clone();
         row.queued = self.queue.contains(&id);
+        row.liked = self.likes.contains(&id);
         row
     }
     fn rows(&self, ids: impl IntoIterator<Item = i32>) -> ModelRc<Track> {
@@ -96,7 +97,16 @@ impl State {
         ui.set_picks(self.rows([0,1,2,3]));
         ui.set_drawer_songs(self.rows(if ui.get_history_tab() { self.history.clone() } else { self.queue.clone() }));
         ui.set_current(self.row(self.current));
-        ui.set_hero(self.row(0));
+        ui.set_hero(self.row(self.current));
+        ui.set_next_song(self.queue.first().map_or_else(|| Track { id: -1, art: -1, ..Default::default() }, |id| self.row(*id)));
+        ui.set_queue_count(self.queue.len() as i32);
+        ui.set_like_count(self.likes.len() as i32);
+        ui.set_detail_count(self.detail.as_ref().map_or(0, |(_,ids)| ids.len()) as i32);
+        ui.set_detail_art(self.detail.as_ref().and_then(|(_,ids)| ids.first()).map_or_else(|| Track { id: -1, art: -1, ..Default::default() }, |id| self.row(*id)));
+        ui.set_detail_minutes(self.detail.as_ref().map_or(0,|(_,ids)| ids.iter().map(|id| self.tracks[*id as usize].seconds).sum::<i32>()/60));
+        let shortcuts: Vec<_> = self.playlists.iter().enumerate().take(5).map(|(i,(name,ids))| Collection { id:i as i32,title:name.as_str().into(),subtitle:format!("{} tracks",ids.len()).into(),art:ids.first().copied().unwrap_or(0),..Default::default() }).collect();
+        ui.set_shortcuts(ModelRc::new(VecModel::from(shortcuts.clone())));
+        ui.set_shelf(ModelRc::new(VecModel::from(shortcuts)));
         ui.set_liked(self.likes.contains(&self.current));
         let collections = if page == 5 {
             self.albums()
@@ -143,6 +153,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_toggle_shuffle({ let weak = ui.as_weak(); move || { if let Some(w) = weak.upgrade() { w.set_shuffle(!w.get_shuffle()); } } });
     ui.on_cycle_repeat({ let weak = ui.as_weak(); move || { if let Some(w) = weak.upgrade() { w.set_repeat_mode((w.get_repeat_mode()+1)%3); } } });
     bind!(on_navigate, |s,w,p| { w.set_page(p); w.invoke_scroll_to_top(); s.detail = None; });
+    bind!(on_back, |s,w| { w.set_page(0); s.detail = None; w.invoke_scroll_to_top(); });
+    bind!(on_forward, |s,w| { w.set_page(1); s.detail = None; w.invoke_scroll_to_top(); });
+    bind!(on_open_shortcut, |s,w,id| { if let Some((name,ids)) = s.playlists.get(id as usize) { s.detail = Some((name.clone(),ids.clone())); w.set_page(7); w.invoke_scroll_to_top(); } });
+    bind!(on_open_shelf, |s,w,id| { if let Some((name,ids)) = s.playlists.get(id as usize) { s.detail = Some((name.clone(),ids.clone())); w.set_page(7); w.invoke_scroll_to_top(); } });
+    bind!(on_like_track, |s,w,id| { if s.likes.contains(&id) { s.likes.retain(|x| *x != id); } else if id >= 0 { s.likes.push(id); } });
+    bind!(on_play_next, |s,w,id| { if id != s.current { s.queue.retain(|x| *x != id); s.queue.insert(0,id); } });
+    bind!(on_clear_queue, |s,w| { s.queue.clear(); });
+    bind!(on_move_queue, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) && let Some(j) = i.checked_add_signed(step.signum() as isize) && j < s.queue.len() { s.queue.swap(i,j); } });
     bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_select_track, |s,w,id| { s.select(id); reset_position(&w); });
     bind!(on_queue_track, |s,w,id| { s.queue(id); });
@@ -236,12 +254,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let height = args.get(5).and_then(|s| s.parse::<f32>().ok()).unwrap_or(780.0);
         ui.set_page(page);
         state.borrow().refresh(&ui);
+        if args.get(6).is_some_and(|arg| arg == "liked-live") {
+            ui.set_live(true);
+            ui.set_liked(true);
+            let mut track = ui.get_current(); track.liked = true; ui.set_current(track);
+        }
+        if args.get(6).is_some_and(|arg| arg == "detail-live") {
+            ui.set_live(true);
+            ui.invoke_navigate(6);
+            ui.invoke_select_collection(0);
+            ui.set_playlist_detail(true);
+            ui.set_detail_kind("PERSONAL MIX".into());
+            ui.set_detail_name(ui.get_heading());
+        }
         if args.get(6).is_some_and(|arg| arg == "empty-live") {
             ui.set_live(true);
             ui.set_picks(ModelRc::new(VecModel::<Track>::default()));
             ui.set_songs(ModelRc::new(VecModel::<Track>::default()));
             ui.set_collections(ModelRc::new(VecModel::<Collection>::default()));
+            ui.set_shelf(ModelRc::new(VecModel::<Collection>::default()));
+            ui.set_shortcuts(ModelRc::new(VecModel::<Collection>::default()));
         }
+        if width < 1120.0 { ui.set_drawer(false); }
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let path = args.get(2).cloned().unwrap_or_else(|| "studio.ppm".into());
         let weak = ui.as_weak();

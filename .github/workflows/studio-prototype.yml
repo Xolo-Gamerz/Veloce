@@ -52,6 +52,10 @@ jobs:
             & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] 1240 780 empty-live
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          foreach ($spec in @(@("detail",7,1240,780,"detail-live"),@("focus",11,1240,780,"liked-live"),@("wide",0,1920,900,"normal"),@("liked",4,1240,780,"liked-live"))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3] $spec[4]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           python -m pip install pillow
           python verify_snapshots.py
       - uses: actions/upload-artifact@v7.0.2
