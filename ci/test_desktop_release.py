@@ -1,6 +1,7 @@
 """Exercise packaging in isolated directories without a Rust build or network."""
 
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest import mock
@@ -32,6 +33,24 @@ class DesktopReleaseTests(unittest.TestCase):
         self.assertEqual((result / "LICENSE").read_bytes(), (release.ROOT / "LICENSE").read_bytes())
         with self.assertRaises(FileExistsError):
             self.stage(lambda *_: None)
+
+    def test_only_windows_x64_gui_subsystem_is_accepted(self):
+        header = bytearray(64 + 24 + 70)
+        header[:2] = b"MZ"
+        struct.pack_into("<I", header, 60, 64)
+        struct.pack_into("<4sH", header, 64, b"PE", 0x8664)
+        struct.pack_into("<H", header, 84, 70)
+        struct.pack_into("<H", header, 88, 0x20B)
+        struct.pack_into("<H", header, 156, 2)
+        self.input.write_bytes(header)
+        release.check_gui_subsystem(self.input)
+        for offset, bad in ((0, 0), (64, 0), (68, 0x14C), (84, 32), (88, 0x10B), (156, 3)):
+            with self.subTest(offset=offset):
+                data = header.copy()
+                struct.pack_into("<H", data, offset, bad)
+                self.input.write_bytes(data)
+                with self.assertRaises(RuntimeError):
+                    release.check_gui_subsystem(self.input)
 
     def test_failed_probe_leaves_no_candidate(self):
         def fail(*_):
