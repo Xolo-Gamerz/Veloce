@@ -58,6 +58,7 @@ impl Repeat {
         }
     }
 
+    #[cfg(all(not(studio_frontend), feature = "legacy-gui"))]
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Repeat: off",
@@ -160,6 +161,7 @@ impl Playlist {
         true
     }
 
+    #[cfg(all(not(studio_frontend), feature = "legacy-gui"))]
     pub fn select(&mut self, entry: &Entry) -> bool {
         let Some(item) = self.upcoming.iter().find(|i| &i.entry == entry).cloned() else {
             return false;
