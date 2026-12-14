@@ -8,16 +8,16 @@ use std::io::{self, Read};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, WaitForSingleObject};
 
 #[path = "pipe_buffer.rs"]
 mod pipe_buffer;
@@ -28,11 +28,64 @@ mod telemetry;
 pub use pipe_buffer::PipeAudioReader;
 pub use recovery::RecoveringAudio;
 
-static SINGLE_FLIGHT: Mutex<()> = Mutex::new(());
+// Keep the mutex only while reserving/releasing a slot. A cancelled worker
+// can leave the wait queue without waiting for another track to finish.
+struct Gate {
+    busy: Mutex<bool>,
+    changed: Condvar,
+}
+
+struct Permit<'a>(&'a Gate);
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            busy: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self, timeout: Duration, cancel: Option<&PipeAudioReader>) -> Result<Permit<'_>> {
+        let busy = self
+            .busy
+            .lock()
+            .map_err(|_| ProviderError::ResolverProcessControl)?;
+        let cancelled = || cancel.is_some_and(PipeAudioReader::is_cancelled);
+        let (mut busy, _) = self
+            .changed
+            .wait_timeout_while(busy, timeout, |busy| *busy && !cancelled())
+            .map_err(|_| ProviderError::ResolverProcessControl)?;
+        if cancelled() {
+            return Err(ProviderError::MediaPipeReadFailed);
+        }
+        if *busy {
+            return Err(ProviderError::ResolverTimeout);
+        }
+        *busy = true;
+        Ok(Permit(self))
+    }
+
+    fn wake_cancelled(&self) {
+        // Synchronize with the predicate check before notifying. The reader
+        // lock must already be released by the thread calling cancel().
+        let _guard = self.busy.lock().unwrap_or_else(|error| error.into_inner());
+        self.changed.notify_all();
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let gate = self.0;
+        *gate.busy.lock().unwrap_or_else(|error| error.into_inner()) = false;
+        gate.changed.notify_all();
+    }
+}
+
+static SINGLE_FLIGHT: Gate = Gate::new();
 // One metadata-only search can coexist with the audio resolver. Never
 // acquire both locks: search must not wait for a streaming FIFO to drain.
-static SEARCH_FLIGHT: Mutex<()> = Mutex::new(());
-static SUGGEST_FLIGHT: Mutex<()> = Mutex::new(());
+static SEARCH_FLIGHT: Gate = Gate::new();
+static SUGGEST_FLIGHT: Gate = Gate::new();
 const LIMIT: usize = 32 * 1024;
 const SEARCH_TEMPLATE: &str = include_str!("search_template.txt");
 const INJECTED_EXIT: u32 = 0x5645;
@@ -43,29 +96,103 @@ const TEMPLATE: &str = r#"{"url":%(url)j,"format_id":%(format_id)j,"protocol":%(
 
 pub struct YtDlpCliResolver {
     program: OsString,
-    quickjs: OsString,
+    quickjs: Option<OsString>,
     pub last_peak_commit: Option<usize>,
     pub last_duration_secs: Option<f64>,
 }
 
 impl YtDlpCliResolver {
     pub fn from_env() -> Self {
-        let quickjs = match std::env::var_os("VELOCE_QUICKJS") {
-            Some(path) => {
-                let mut arg = OsString::from("quickjs:");
-                arg.push(path);
-                arg
-            }
-            None => OsString::from("quickjs"),
-        };
+        let quickjs = std::env::var_os("SONDLE_QUICKJS")
+            .or_else(|| std::env::var_os("VELOCE_QUICKJS"))
+            .or_else(|| {
+                let exe = std::env::current_exe().ok()?;
+                let adjacent = exe.with_file_name("qjs.exe");
+                adjacent.is_file().then(|| adjacent.into_os_string())
+            });
         Self {
-            program: std::env::var_os("VELOCE_YT_DLP")
+            // Windows Command looks beside the running app and on PATH.
+            // Never search arbitrary working or media directories ourselves.
+            program: std::env::var_os("SONDLE_YT_DLP")
+                .or_else(|| std::env::var_os("VELOCE_YT_DLP"))
                 .unwrap_or_else(|| OsString::from("yt-dlp.exe")),
             quickjs,
             last_peak_commit: None,
             last_duration_secs: None,
         }
     }
+
+    fn command(&self) -> Result<Command> {
+        let program = executable_path(&self.program)?;
+        let mut command = Command::new(program);
+        command.args([
+            "--ignore-config",
+            "--no-plugin-dirs",
+            "--no-remote-components",
+            "--no-cache-dir",
+            "--no-progress",
+            "--retries",
+            "0",
+            "--fragment-retries",
+            "0",
+            "--extractor-retries",
+            "0",
+            "--socket-timeout",
+            "15",
+            "--no-js-runtimes",
+            "--js-runtimes",
+        ]);
+        let mut runtime = OsString::from("quickjs");
+        if let Some(path) = &self.quickjs {
+            runtime.push(":");
+            runtime.push(executable_path(path)?);
+        }
+        command.arg(runtime);
+        Ok(command)
+    }
+
+    /// Offline, explicitly requested option probe. No extra process at startup
+    /// or before a track. A version response cannot establish provider access.
+    pub fn version(&self) -> Result<String> {
+        let mut command = self.command()?;
+        command.args(["--playlist-items", ":20", "--version"]);
+        let output = execute_with_gate(command, Duration::from_secs(10), &SEARCH_FLIGHT)?;
+        parse_version(&output.stdout)
+    }
+}
+
+// Reject batch and shell wrappers, including config mistakes. Windows can
+// otherwise route .cmd/.bat arguments through a command interpreter.
+fn executable_path(program: &std::ffi::OsStr) -> Result<PathBuf> {
+    let path = Path::new(program);
+    match path.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("exe") => Ok(path.to_owned()),
+        None if path.file_name().is_some() => Ok(path.with_extension("exe")),
+        _ => Err(ProviderError::InvalidInput),
+    }
+}
+
+fn parse_version(bytes: &[u8]) -> Result<String> {
+    let version = std::str::from_utf8(bytes)
+        .map_err(|_| ProviderError::InvalidResponse)?
+        .trim();
+    // Only echo date-based release numbers, never arbitrary subprocess text.
+    let mut parts = version.split('.');
+    for width in [4, 2, 2] {
+        let field = parts.next().ok_or(ProviderError::InvalidResponse)?;
+        if field.len() != width || !field.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ProviderError::InvalidResponse);
+        }
+    }
+    if let Some(build) = parts.next()
+        && (build.is_empty()
+            || build.len() > 12
+            || !build.bytes().all(|b| b.is_ascii_digit())
+            || parts.next().is_some())
+    {
+        return Err(ProviderError::InvalidResponse);
+    }
+    Ok(version.to_owned())
 }
 
 // Ordinary metadata-only public search, selected upfront rather than a
@@ -77,26 +204,9 @@ impl MusicProvider for YtDlpCliResolver {
             return Err(ProviderError::InvalidInput);
         }
         self.last_peak_commit = None;
-        let mut command = Command::new(&self.program);
-        command.args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-remote-components",
-            "--no-cache-dir",
-            "--no-progress",
-            "--flat-playlist",
-            "--simulate",
-            "--retries",
-            "0",
-            "--extractor-retries",
-            "0",
-            "--socket-timeout",
-            "15",
-            "--no-js-runtimes",
-            "--js-runtimes",
-        ]);
-        command.arg(&self.quickjs);
-        command.args(["--playlist-end", "20", "--print", SEARCH_TEMPLATE, "--"]);
+        let mut command = self.command()?;
+        command.args(["--flat-playlist", "--simulate"]);
+        command.args(["--playlist-items", ":20", "--print", SEARCH_TEMPLATE, "--"]);
         command.arg(format!("ytsearch20:{query}"));
         let output = execute_with_gate(command, TIMEOUT, &SEARCH_FLIGHT)?;
         let tracks = parse_catalog_lines(&output.stdout).inspect_err(|_| {
@@ -219,29 +329,15 @@ impl YtDlpCliResolver {
             return Err(ProviderError::InvalidInput);
         }
         let mut audio = StagedAudio::create()?;
-        let mut command = Command::new(&self.program);
+        let mut command = self.command()?;
         command.args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-remote-components",
-            "--no-cache-dir",
             "--no-playlist",
-            "--no-progress",
             "--no-simulate",
-            "--retries",
-            "0",
-            "--fragment-retries",
-            "0",
-            "--extractor-retries",
-            "0",
             "--fixup",
             "never",
             "--max-filesize",
             "64M",
-            "--no-js-runtimes",
-            "--js-runtimes",
         ]);
-        command.arg(&self.quickjs);
         command.arg("--paths").arg(&audio.directory);
         command.args([
             "-f",
@@ -274,20 +370,8 @@ impl StreamResolver for YtDlpCliResolver {
         {
             return Err(ProviderError::InvalidInput);
         }
-        let mut command = Command::new(&self.program);
-        command.args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-remote-components",
-            "--no-cache-dir",
-            "--no-playlist",
-            "--no-warnings",
-            "--no-progress",
-            "--simulate",
-            "--no-js-runtimes",
-            "--js-runtimes",
-        ]);
-        command.arg(&self.quickjs);
+        let mut command = self.command()?;
+        command.args(["--no-playlist", "--no-warnings", "--simulate"]);
         command.args(["-f", "140", "--print", TEMPLATE, "--"]);
         command.arg(format!("https://music.youtube.com/watch?v={id}"));
         let output = execute(command, TIMEOUT)?;
@@ -401,7 +485,7 @@ pub struct PipeAudio {
     workers: [Option<std::thread::JoinHandle<()>>; 2],
     observed_duration: Option<f64>,
     observed_peak: Option<usize>,
-    _flight: std::sync::MutexGuard<'static, ()>,
+    _flight: Permit<'static>,
 }
 
 impl PipeAudio {
@@ -458,17 +542,7 @@ impl PipeAudio {
     }
 
     fn finish_child(&mut self, injected: bool) -> Result<(f64, usize)> {
-        let start = Instant::now();
-        let status = loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => return Err(ProviderError::ResolverTimeout),
-                Err(_) => return Err(ProviderError::ResolverProcessControl),
-            }
-        };
+        let status = wait_for_child(&mut self.child, Duration::from_secs(5))?;
         let peak = self
             .job
             .as_ref()
@@ -565,10 +639,15 @@ impl YtDlpCliResolver {
         };
         let capacity =
             pipe_buffer::capacity(value.as_deref()).ok_or(ProviderError::InvalidBufferCapacity)?;
-        self.stream_with_capacity(id, capacity)
+        self.stream_with_capacity(id, capacity, None)
     }
 
-    fn stream_with_capacity(&self, id: &str, capacity: usize) -> Result<PipeAudio> {
+    fn stream_with_capacity(
+        &self,
+        id: &str,
+        capacity: usize,
+        cancel: Option<&PipeAudioReader>,
+    ) -> Result<PipeAudio> {
         if id.len() != 11
             || !id
                 .bytes()
@@ -576,34 +655,16 @@ impl YtDlpCliResolver {
         {
             return Err(ProviderError::InvalidInput);
         }
-        let flight = SINGLE_FLIGHT
-            .lock()
-            .map_err(|_| ProviderError::ResolverProcessControl)?;
+        let flight = SINGLE_FLIGHT.acquire(TIMEOUT, cancel)?;
         let job = Job::new()?;
-        let mut command = Command::new(&self.program);
+        let mut command = self.command()?;
         command.args([
-            "--ignore-config",
-            "--no-plugin-dirs",
-            "--no-remote-components",
-            "--no-cache-dir",
             "--no-playlist",
-            "--no-progress",
             "--no-simulate",
             "--no-part",
-            "--retries",
-            "0",
-            "--fragment-retries",
-            "0",
-            "--extractor-retries",
-            "0",
-            "--socket-timeout",
-            "15",
             "--fixup",
             "never",
-            "--no-js-runtimes",
-            "--js-runtimes",
         ]);
-        command.arg(&self.quickjs);
         command.args([
             "-f",
             "140[protocol=https]",
@@ -938,23 +999,36 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
     Ok(execute_bounded(command, TIMEOUT, &SEARCH_FLIGHT, limit)?.stdout)
 }
 
+// Block on Windows' process signal instead of waking every 10 ms. Callers
+// keep ownership of the job and reap the child on timeout or failure.
+fn wait_for_child(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
+    let millis = timeout.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: the exclusive Child borrow keeps its process handle open
+    // throughout the wait. The process was created by this module.
+    match unsafe { WaitForSingleObject(child.as_raw_handle().cast(), millis) } {
+        WAIT_OBJECT_0 => child
+            .wait()
+            .map_err(|_| ProviderError::ResolverProcessControl),
+        WAIT_TIMEOUT => Err(ProviderError::ResolverTimeout),
+        _ => Err(ProviderError::ResolverProcessControl),
+    }
+}
+
 fn execute(command: Command, timeout: Duration) -> Result<Output> {
     execute_with_gate(command, timeout, &SINGLE_FLIGHT)
 }
 
-fn execute_with_gate(command: Command, timeout: Duration, gate: &Mutex<()>) -> Result<Output> {
+fn execute_with_gate(command: Command, timeout: Duration, gate: &Gate) -> Result<Output> {
     execute_bounded(command, timeout, gate, LIMIT)
 }
 
 fn execute_bounded(
     mut command: Command,
     timeout: Duration,
-    gate: &Mutex<()>,
+    gate: &Gate,
     limit: usize,
 ) -> Result<Output> {
-    let _flight = gate
-        .lock()
-        .map_err(|_| ProviderError::ResolverProcessControl)?;
+    let _flight = gate.acquire(timeout, None)?;
     let job = Job::new()?;
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
@@ -974,8 +1048,12 @@ fn execute_bounded(
         let _ = child.wait();
         return Err(error);
     }
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        drop(job);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ProviderError::ResolverProcessControl);
+    };
     let (out_tx, out_rx) = mpsc::sync_channel(1);
     let (err_tx, err_rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -984,17 +1062,7 @@ fn execute_bounded(
     std::thread::spawn(move || {
         let _ = err_tx.send(drain(stderr));
     });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            Ok(None) => break Err(ProviderError::ResolverTimeout),
-            Err(_) => break Err(ProviderError::ResolverProcessControl),
-        }
-    };
+    let status = wait_for_child(&mut child, timeout);
     let peak_commit = job.peak_commit();
     // Close even on errors: kill remaining assigned descendants before draining pipes.
     drop(job);
@@ -1032,6 +1100,50 @@ mod tests {
         json!({"url":"https://r1.googlevideo.com/media?expire=4102444800",
             "format_id":"140","protocol":"https","ext":"m4a","acodec":"mp4a.40.2",
             "vcodec":"none","http_headers":{"User-Agent":"fixture"},"duration":120.0})
+    }
+
+    #[test]
+    fn cancelled_waiter_does_not_need_the_active_slot() {
+        let gate = Gate::new();
+        let held = gate.acquire(TIMEOUT, None).unwrap();
+        let reader = PipeAudioReader::new(pipe_buffer::CHUNK);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                matches!(
+                    gate.acquire(Duration::from_secs(2), Some(&reader)),
+                    Err(ProviderError::MediaPipeReadFailed)
+                )
+            });
+            reader.cancel();
+            gate.wake_cancelled();
+            assert!(waiter.join().unwrap());
+        });
+        assert!(matches!(
+            gate.acquire(Duration::ZERO, None),
+            Err(ProviderError::ResolverTimeout)
+        ));
+        drop(held);
+        assert!(gate.acquire(Duration::ZERO, None).is_ok());
+    }
+
+    #[test]
+    fn resolver_accepts_native_executables_and_numeric_versions_only() {
+        for bad in ["", "bad.bat", "bad.Cmd", "bad.ps1", "bad.exe.cmd"] {
+            assert!(executable_path(bad.as_ref()).is_err());
+        }
+        assert_eq!(
+            executable_path("yt-dlp".as_ref()).unwrap(),
+            Path::new("yt-dlp.exe")
+        );
+        assert!(executable_path(r"C:\Music Tools\yt-dlp.EXE".as_ref()).is_ok());
+        assert_eq!(parse_version(b"2026.12.12\r\n").unwrap(), "2026.12.12");
+        assert!(parse_version(b"2026.12.12.235959").is_ok());
+        for bad in ["", "2026.1", "2026.12.12\nprivate", "2026.12.12.1.extra"] {
+            assert_eq!(
+                parse_version(bad.as_bytes()),
+                Err(ProviderError::InvalidResponse)
+            );
+        }
     }
 
     #[test]
