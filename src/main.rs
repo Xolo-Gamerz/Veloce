@@ -57,6 +57,16 @@ fn run() -> Result<()> {
         return session::indexed_seek_smoke(&path);
     }
     #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-drag-probe")) {
+        let path = args.next().ok_or("missing probe library path")?;
+        return studio::drag_probe(path);
+    }
+    #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-transition-device")) {
+        let path = args.next().ok_or("missing local audio fixture")?;
+        return studio::transition_smoke(path, false);
+    }
+    #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-smoke")) {
         let path = args.next().ok_or("missing local audio fixture")?;
         return studio::smoke(path);

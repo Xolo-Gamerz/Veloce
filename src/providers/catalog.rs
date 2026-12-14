@@ -520,10 +520,7 @@ pub fn search_more(query: &str) -> Result<Vec<Song>> {
                 rows.items.extend_limit(&q, MAX_SEARCH_RESULTS),
             )
             .await;
-            Ok::<_, rustypipe::error::Error>(project_bounded(
-                rows.items.items,
-                MAX_SEARCH_RESULTS,
-            ))
+            Ok::<_, rustypipe::error::Error>(project_bounded(rows.items.items, MAX_SEARCH_RESULTS))
         })
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?
@@ -612,7 +609,10 @@ pub fn suggestions(query: &str) -> Result<Vec<String>> {
         let client = collection_client()?;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(4),
-            client.query().unauthenticated().music_search_suggestion(query),
+            client
+                .query()
+                .unauthenticated()
+                .music_search_suggestion(query),
         )
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?
@@ -641,7 +641,9 @@ pub fn decode_suggestions(bytes: &[u8]) -> Result<Vec<String>> {
     if value["version"].as_u64() != Some(1) {
         return Err(ProviderError::UnsupportedCatalogVersion);
     }
-    let terms = value["terms"].as_array().ok_or(ProviderError::InvalidResponse)?;
+    let terms = value["terms"]
+        .as_array()
+        .ok_or(ProviderError::InvalidResponse)?;
     if terms.len() > 6 {
         return Err(ProviderError::ResolverOutputTooLarge);
     }

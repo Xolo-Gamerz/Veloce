@@ -43,6 +43,7 @@ struct Record {
 struct SavedList {
     name: String,
     description: String,
+    cover: Option<String>,
     items: Vec<Item>,
 }
 
@@ -130,6 +131,7 @@ struct State {
     library_filter: String,
     sort_mode: i32,
     playlist_item: Option<Item>,
+    cover_job: Option<(String,mpsc::Receiver<Option<String>>)>,
     deferred_render: bool,
     autoplay: bool,
     autoplay_seen: Vec<Entry>,
@@ -163,7 +165,7 @@ impl State {
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
-            detail_status: String::new(), library_page: 0, library_filter: String::new(), sort_mode: 0, playlist_item: None,
+            detail_status: String::new(), library_page: 0, library_filter: String::new(), sort_mode: 0, playlist_item: None, cover_job: None,
             deferred_render: false, autoplay: !fixture, autoplay_seen: Vec::new(),
             shelf_groups: Vec::new(), back_pages: Vec::new(), forward_pages: Vec::new(),
             search: None, wanted_query: None, recent_searches: Vec::new(), suggest_due: None, suggest_job: None, search_suggestions: Vec::new(), search_status: "Search for songs, artists or albums.".into(),
@@ -191,6 +193,7 @@ impl State {
             .filter_map(|p| Some(SavedList {
                 name: p["name"].as_str()?.chars().take(64).collect(),
                 description: p["description"].as_str().unwrap_or("").chars().take(256).collect(),
+                cover: p["cover"].as_str().filter(|x| live_art::valid_cover_key(x)).map(str::to_owned),
                 items: read_items(&p["items"], MAX_PLAYLIST_TRACKS),
             })).collect();
     }
@@ -199,7 +202,7 @@ impl State {
         let Some(path) = &self.library_path else { return Ok(()) };
         let likes: Vec<_> = self.likes.iter().filter_map(to_json).collect();
         let playlists: Vec<_> = self.playlists.iter().map(|p| serde_json::json!({
-            "name": p.name, "description": p.description, "items": p.items.iter().filter_map(to_json).collect::<Vec<_>>(),
+            "name": p.name, "description": p.description, "cover": p.cover, "items": p.items.iter().filter_map(to_json).collect::<Vec<_>>(),
         })).collect();
         let history: Vec<_> = self.list.history.iter().filter_map(to_json).collect();
         let collections: Vec<_> = self.saved_collections.iter().map(CollectionRef::to_json).collect();
@@ -255,6 +258,7 @@ impl State {
     }
 
     fn play_item(&mut self, item: Item) {
+        if self.playback.as_ref().is_some_and(|p| matches!(p.snapshot().phase,PlaybackPhase::Finished|PlaybackPhase::Failed(_))) { self.playback.take(); self.snapshot = None; }
         if self.list.current.as_ref().is_some_and(|i| i.entry == item.entry) {
             if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Resume); }
             else { self.start(); }
@@ -276,6 +280,7 @@ impl State {
     }
 
     fn toggle_play(&mut self) {
+        if self.playback.as_ref().is_some_and(|p| matches!(p.snapshot().phase,PlaybackPhase::Finished|PlaybackPhase::Failed(_))) { self.playback.take(); self.snapshot = None; }
         if let Some(playback) = &self.playback {
             let cmd = if playback.snapshot().phase == PlaybackPhase::Paused {
                 PlaybackCommand::Resume
@@ -539,8 +544,8 @@ impl State {
             || item.subtitle.to_lowercase().contains(&self.library_filter)
     }
 
-    fn library_view(&self, page: i32) -> Vec<Item> {
-        let mut items: Vec<_> = self.library_items(page).iter().filter(|i| self.matches_filter(i)).cloned().collect();
+    fn library_view_refs(&self, page: i32) -> Vec<&Item> {
+        let mut items: Vec<_> = self.library_items(page).iter().filter(|i| self.matches_filter(i)).collect();
         match self.sort_mode {
             1 => items.sort_by_cached_key(|i| i.title.to_lowercase()),
             2 => items.sort_by_cached_key(|i| (i.subtitle.to_lowercase(), i.title.to_lowercase())),
@@ -549,6 +554,8 @@ impl State {
         }
         items
     }
+
+    fn library_view(&self, page: i32) -> Vec<Item> { self.library_view_refs(page).into_iter().cloned().collect() }
 
     fn reset_view(&mut self, ui: &Studio) {
         self.library_page = 0;
@@ -569,15 +576,67 @@ impl State {
         }.max(1)
     }
 
+    fn group_cover(&self, g: &Group) -> Option<String> {
+        g.saved.and_then(|i| self.playlists.get(i)).and_then(|p| p.cover.as_ref()).map(|id| format!("mix:{id}"))
+            .or_else(|| g.remote.as_ref().and_then(|r| r.artwork.clone()))
+            .or_else(|| g.items.first().and_then(cover_key))
+    }
+
+    fn import_cover(&mut self, ui: &Studio, path: String) {
+        let Some(index) = self.detail.as_ref().and_then(|g| g.saved) else { return; };
+        if self.cover_job.is_some() { self.notice(ui,"Cover import already running"); return; }
+        let Some(dir) = self.library_path.as_ref().and_then(|p| p.parent()).map(|p| p.join("covers")) else { self.notice(ui,"Library storage unavailable"); return; };
+        let name = self.playlists[index].name.clone();
+        let path = PathBuf::from(path.trim().trim_matches('"'));
+        let (tx,rx) = mpsc::sync_channel(1);
+        self.cover_job = Some((name,rx));
+        std::thread::spawn(move || { let _ = tx.send(live_art::import_cover(&path,&dir)); });
+        ui.set_cover_dialog(false);
+        self.notice(ui,"Importing playlist artwork…");
+    }
+
+    fn remove_cover_file(&self, key: Option<String>) {
+        if let Some(key) = key.filter(|key| live_art::valid_cover_key(key)) && !self.playlists.iter().any(|p| p.cover.as_ref() == Some(&key)) {
+            if let Some(dir) = self.library_path.as_ref().and_then(|p| p.parent()) {
+                let _ = std::fs::remove_file(dir.join("covers").join(format!("{key}.jpg")));
+            }
+        }
+    }
+
+    fn poll_cover(&mut self, ui: &Studio) -> bool {
+        let result = self.cover_job.as_ref().and_then(|(name,rx)| match rx.try_recv() {
+            Ok(r) => Some((name.clone(),r)),
+            Err(mpsc::TryRecvError::Disconnected) => Some((name.clone(),None)),
+            Err(mpsc::TryRecvError::Empty) => None,
+        });
+        let Some((name,result)) = result else { return false; };
+        self.cover_job = None;
+        if let Some(key) = result {
+            if let Some(p) = self.playlists.iter_mut().find(|p| p.name == name) {
+                let old = p.cover.replace(key);
+                self.save(ui);
+                self.remove_cover_file(old);
+                self.notice(ui,"Artwork updated");
+                return true;
+            }
+            self.remove_cover_file(Some(key));
+        }
+        self.notice(ui,"Choose a valid JPEG image, up to 4 MB");
+        false
+    }
+
     fn group_row(&mut self, id: i32, g: &Group) -> Collection {
         let cover = if self.fixture { None } else {
-            self.artwork.get(g.remote.as_ref().and_then(|r| r.artwork.clone()).or_else(|| g.items.first().and_then(cover_key)), 160)
+            { let key = self.group_cover(g); self.artwork.get(key, 160) }
         };
         Collection { id, title: g.name.as_str().into(), subtitle: g.subtitle.as_str().into(), art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default() }
     }
 
     fn open_group(&mut self, ui: &Studio, g: Group) {
+        let g = g.saved.and_then(|i| self.local_group(i)).unwrap_or(g);
         self.remember_page(ui);
+        self.remote_pending = None;
+        ui.set_suggestions_open(false);
         if let Some(remote) = &g.remote {
             self.detail_status = "Loading collection...".into();
             self.request_remote(if remote.is_artist() { "artist-tracks" } else if remote.album { "album-tracks" } else { "playlist-tracks" }, &remote.id);
@@ -622,6 +681,11 @@ impl State {
             ui.set_page(page);
             ui.invoke_scroll_to_top();
         }
+    }
+
+    fn local_summary(&self, index: usize) -> Option<Group> {
+        let p = self.playlists.get(index)?;
+        Some(Group { name: p.name.clone(), subtitle: format!("{} tracks",p.items.len()), items: p.items.first().cloned().into_iter().collect(), saved: Some(index), remote: None })
     }
 
     fn local_group(&self, index: usize) -> Option<Group> {
@@ -682,7 +746,7 @@ impl State {
             2 | 8 => { self.edit(false, |list| list.move_upcoming(&item.entry, delta)); }
             4 => { if Self::move_saved(&mut self.likes, &item.entry, delta) { self.save(ui); } }
             7 => {
-                if delta != 0 && self.detail.as_ref().is_some_and(|g| g.remote.is_some() && !g.items.is_empty()) {
+                if delta != 0 && self.detail.as_ref().is_some_and(|g| g.remote.as_ref().is_some_and(|r| !r.is_artist()) && !g.items.is_empty()) {
                     if !self.copy_remote(ui) { return; }
                     self.notice(ui,"Created editable local mix");
                 }
@@ -704,7 +768,7 @@ impl State {
         let mut name = format!("{stem} · copy");
         let mut n = 2;
         while self.playlists.iter().any(|p| p.name == name) { name = format!("{stem} · copy {n}"); n += 1; }
-        self.playlists.push(SavedList { name, description: format!("Local copy of {}",g.name).chars().take(256).collect(), items: g.items });
+        self.playlists.push(SavedList { name, description: format!("Local copy of {}",g.name).chars().take(256).collect(), cover: None, items: g.items });
         let page = self.library_page;
         if let Some(local) = self.local_group(self.playlists.len()-1) { self.open_group(ui,local); }
         self.library_page = page;
@@ -762,7 +826,7 @@ impl State {
             1 => self.results.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).map(|r| r.item.clone()).collect(),
             2 | 8 => self.list.upcoming.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
             3 => self.list.history.iter().cloned().collect(),
-            4 | 7 => self.library_view(page).into_iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).collect(),
+            4 | 7 => self.library_view_refs(page).into_iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
             0 | 5 | 6 | 9 | 10 | 11 | 12 => Vec::new(),
             _ => self.list.history.iter().cloned().collect(),
         };
@@ -772,7 +836,7 @@ impl State {
         self.groups = match page {
             5 => self.saved_collections.iter().filter(|r| r.album).skip(self.library_page * COLLECTION_PAGE).take(COLLECTION_PAGE).map(Self::remote_group).collect(),
             6 => self.playlists.iter().enumerate().map(|(i, p)| Group {
-                name: p.name.clone(), subtitle: format!("{} songs", p.items.len()), items: p.items.clone(), saved: Some(i), remote: None,
+                name: p.name.clone(), subtitle: format!("{} songs", p.items.len()), items: p.items.first().cloned().into_iter().collect(), saved: Some(i), remote: None,
             }).chain(self.saved_collections.iter().filter(|r| !r.album).map(Self::remote_group)).skip(self.library_page * COLLECTION_PAGE).take(COLLECTION_PAGE).collect(),
             9 | 10 | 12 => self.remote_results.iter().filter(|r| if page == 12 { r.is_artist() } else { !r.is_artist() && r.album == (page == 9) }).map(Self::remote_group).collect(),
             _ => Vec::new(),
@@ -780,7 +844,7 @@ impl State {
         let groups = self.groups.clone();
         let collections: Vec<_> = groups.iter().enumerate().map(|(i, g)| {
             let cover = if self.fixture { None } else {
-                self.artwork.get(g.remote.as_ref().and_then(|r| r.artwork.clone()).or_else(|| g.items.first().and_then(cover_key)), 160)
+                { let key = self.group_cover(g); self.artwork.get(key, 160) }
             };
             Collection {
                 id: i as i32, title: g.name.as_str().into(), subtitle: g.subtitle.as_str().into(),
@@ -788,18 +852,18 @@ impl State {
             }
         }).collect();
         ui.set_collections(ModelRc::new(VecModel::from(collections)));
-        let shortcuts: Vec<_> = (0..self.playlists.len().min(5)).filter_map(|i| self.local_group(i).map(|g| (i,g))).collect();
+        let shortcuts: Vec<_> = (0..self.playlists.len().min(5)).filter_map(|i| self.local_summary(i).map(|g| (i,g))).collect();
         let shortcut_rows: Vec<_> = shortcuts.iter().map(|(i,g)| self.group_row(*i as i32,g)).collect();
         ui.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows)));
         self.shelf_groups = if page == 0 {
-            (0..self.playlists.len()).filter_map(|i| self.local_group(i)).chain(self.saved_collections.iter().map(Self::remote_group)).take(6).collect()
+            (0..self.playlists.len()).filter_map(|i| self.local_summary(i)).chain(self.saved_collections.iter().map(Self::remote_group)).take(6).collect()
         } else { Vec::new() };
         let shelf = self.shelf_groups.clone();
         let shelf_rows: Vec<_> = shelf.iter().enumerate().map(|(i,g)| self.group_row(i as i32,g)).collect();
         ui.set_shelf(ModelRc::new(VecModel::from(shelf_rows)));
-        let detail = self.detail.clone();
-        let detail_art = if let Some(g) = &detail {
-            let cover = if self.fixture { None } else { self.artwork.get(g.remote.as_ref().and_then(|r| r.artwork.clone()).or_else(|| g.items.first().and_then(cover_key)),160) };
+        let detail = self.detail.as_ref();
+        let detail_art = if let Some(g) = detail {
+            let cover = if self.fixture { None } else { { let key = self.group_cover(g); self.artwork.get(key,160) } };
             Track { id: -1, art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default(), ..Default::default() }
         } else { Track { id: -1, art: -1, ..Default::default() } };
         ui.set_detail_art(detail_art);
@@ -913,6 +977,7 @@ impl State {
             self.launch_search();
         }
         self.poll_suggestions(ui);
+        dirty |= self.poll_cover(ui);
         dirty |= self.poll_remote(ui);
         if !self.fixture { dirty |= self.artwork.poll(); }
         if dirty || self.deferred_render { self.render(ui); }
@@ -1029,6 +1094,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }
     });
     action!(on_copy_collection, |s,w| { s.copy_remote(&w); });
+    action!(on_import_cover, |s,w,path| { s.import_cover(&w,path.to_string()); });
+    action!(on_remove_cover, |s,w| { if let Some(i) = s.detail.as_ref().and_then(|g| g.saved) { let key = s.playlists[i].cover.take(); s.save(&w); s.remove_cover_file(key); } w.set_cover_dialog(false); });
     action!(on_save_collection, |s,w| {
         if let Some(r) = s.detail.as_ref().and_then(|g| g.remote.clone()).filter(|r| !r.is_artist()) {
             if s.saved_collections.iter().any(|x| x.id == r.id && x.album == r.album) {
@@ -1054,6 +1121,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 s.notice(&w, "Choose a unique playlist name");
             } else {
                 let old = s.playlists[index].name.clone();
+                if let Some((pending,_)) = &mut s.cover_job && *pending == old { *pending = name.clone(); }
                 s.playlists[index].name = name.clone();
                 s.playlists[index].description = w.get_playlist_description().trim().chars().take(256).collect();
                 for (_,detail) in s.back_pages.iter_mut().chain(s.forward_pages.iter_mut()) {
@@ -1068,11 +1136,13 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_delete_playlist, |s,w| {
         if let Some(index) = s.detail.as_ref().and_then(|g| g.saved) {
             let removed = s.playlists.remove(index);
+            let removed_cover = removed.cover.clone();
             s.back_pages.retain(|(_,g)| !g.as_ref().is_some_and(|g| g.saved.is_some() && g.name == removed.name));
             s.forward_pages.retain(|(_,g)| !g.as_ref().is_some_and(|g| g.saved.is_some() && g.name == removed.name));
             s.detail = None;
             w.set_page(6); w.invoke_scroll_to_top();
             s.save(&w);
+            s.remove_cover_file(removed_cover);
         }
         w.set_confirm_delete(false);
     });
@@ -1083,7 +1153,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         else if s.playlists.iter().any(|p| p.name == name) { s.notice(&w, "Playlist already exists"); }
         else {
             let description = w.get_playlist_description().trim().chars().take(256).collect();
-            s.playlists.push(SavedList { name, description, items: Vec::new() });
+            s.playlists.push(SavedList { name, description, cover: None, items: Vec::new() });
             w.set_playlist_name("".into());
             w.set_playlist_description("".into());
             w.set_playlist_form(0);
@@ -1161,6 +1231,77 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     Ok(())
 }
 
+pub fn drag_probe(path: OsString) -> crate::Result<()> {
+    let (ui, state) = setup(Vec::new(), true)?;
+    {
+        let mut s = state.borrow_mut();
+        s.library_path = Some(PathBuf::from(path));
+        s.playlists.push(SavedList {
+            name: "Drag fixture".into(), description: "Manual order".into(), cover: None,
+            items: ["AAAAAAAAAAA","BBBBBBBBBBB"].into_iter().map(|id| {
+                let mut item: Item = Entry::External(id.into()).into();
+                item.title = id.into();
+                item
+            }).collect()
+        });
+        let group = s.local_group(0).unwrap();
+        s.open_group(&ui,group);
+        s.render(&ui);
+        s.save_library()?;
+    }
+    ui.set_drawer(false);
+    ui.window().set_size(slint::LogicalSize::new(820.0,680.0));
+    let weak = ui.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated,Duration::from_millis(125),move || {
+        if let Some(ui) = weak.upgrade() { state.borrow_mut().poll(&ui); }
+    });
+    ui.run()?;
+    Ok(())
+}
+
+pub fn transition_smoke(path: OsString, headless: bool) -> crate::Result<()> {
+    let (ui,state) = setup(Vec::new(),true)?;
+    let second = std::env::temp_dir().join(format!("veloce-transition-{}.wav",std::process::id()));
+    let bad = std::env::temp_dir().join(format!("veloce-invalid-{}.wav",std::process::id()));
+    std::fs::copy(PathBuf::from(path.clone()),&second)?;
+    std::fs::write(&bad,b"invalid wav")?;
+    let second_entry = Entry::File(second.clone().into_os_string());
+    {
+        let mut s = state.borrow_mut();
+        s.fixture = headless;
+        s.playlists.push(SavedList { name: "Transitions".into(),description: String::new(),cover: None,
+            items: vec![Entry::File(path).into(),Entry::File(bad.clone().into_os_string()).into(),second_entry.clone().into()] });
+        let group = s.local_group(0).unwrap();
+        s.open_group(&ui,group);
+        s.render(&ui);
+    }
+    ui.invoke_play_collection();
+    let start = Instant::now();
+    let mut played = false;
+    let mut skipped = false;
+    loop {
+        state.borrow_mut().poll(&ui);
+        let s = state.borrow();
+        if let Some(snap) = &s.snapshot {
+            if let PlaybackPhase::Failed(reason) = &snap.phase { return Err(format!("transition: {reason}").into()); }
+            skipped |= snap.skipped == 1;
+            played |= snap.list.current.as_ref().is_some_and(|i| i.entry == second_entry) && snap.decoded_ms >= 500;
+        }
+        if s.playback.is_none() && s.list.current.is_none() {
+            assert!(played && skipped, "Play All did not advance through failed middle track");
+            break;
+        }
+        drop(s);
+        if start.elapsed() > Duration::from_secs(15) { return Err("collection transition timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_file(second);
+    let _ = std::fs::remove_file(bad);
+    println!("sidecar_play_all_transition_and_failed_track=PASS headless={headless}");
+    Ok(())
+}
+
 pub fn smoke(path: OsString) -> crate::Result<()> {
     use slint::Model;
     let (ui, state) = setup(Vec::new(), true)?;
@@ -1175,6 +1316,13 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(ui.get_songs().row_count(), 1);
     let track = ui.get_songs().row_data(0).unwrap();
     assert_eq!(track.title.as_str(), "Fixture song");
+    assert_eq!(ui.get_top_result().title,track.title);
+    assert_eq!(state.borrow().recent_searches[0],"fixture");
+    ui.set_query("fixture".into());
+    ui.invoke_query_edited("fixture".into());
+    let started = Instant::now();
+    while ui.get_suggestions().row_count() < 2 { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(8) { return Err("suggestions fixture timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
+    ui.set_suggestions_open(false);
     ui.invoke_queue_track(track.id);
     ui.invoke_navigate(2);
     let id = ui.get_songs().row_data(0).unwrap().id;
@@ -1216,6 +1364,14 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     ui.invoke_save_collection();
+    ui.invoke_search_kind(3);
+    let started = Instant::now();
+    while ui.get_collections().row_count() == 0 { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(10) { return Err("artist search fixture timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
+    ui.invoke_select_collection(0);
+    let started = Instant::now();
+    while ui.get_songs().row_count() == 0 { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(10) { return Err("artist tracks fixture timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
+    assert!(ui.get_artist_detail());
+    println!("sidecar_artist_and_suggestions=PASS");
     ui.invoke_navigate(6);
     assert_eq!(ui.get_collections().row_count(), 1);
     ui.set_playlist_name("Fixture playlist".into());
@@ -1247,6 +1403,18 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(loaded.playlists[0].name, "Renamed fixture");
     assert_eq!(loaded.playlists[0].description, "Saved liner notes");
     assert_eq!(loaded.playlists[0].items.len(), 1);
+    assert_eq!(loaded.recent_searches[0],"fixture");
+    let cover_dir = std::env::temp_dir().join(format!("veloce-cover-smoke-{}",std::process::id()));
+    std::fs::create_dir_all(&cover_dir)?;
+    let jpeg = cover_dir.join("source.jpg");
+    let mut data = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut data).encode(&vec![130;128*128*3],128,128,image::ExtendedColorType::Rgb8)?;
+    std::fs::write(&jpeg,data)?;
+    let key = live_art::import_cover(&jpeg,&cover_dir).ok_or("cover fixture failed")?;
+    assert!(live_art::valid_cover_key(&key));
+    assert!(cover_dir.join(format!("{key}.jpg")).is_file());
+    let _ = std::fs::remove_dir_all(cover_dir);
+    println!("sidecar_cover_import=PASS");
     let _ = std::fs::remove_file(temp);
     ui.invoke_remove_playlist_track(ui.get_songs().row_data(0).unwrap().id);
     assert_eq!(ui.get_songs().row_count(), 0);
@@ -1395,5 +1563,6 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     println!("sidecar_library_continuous_audio_autoplay=PASS");
     println!("studio_real_catalog_queue_audio=PASS");
     println!("studio_memory={}", crate::windows::snapshot()?);
+    transition_smoke(path,true)?;
     Ok(())
 }

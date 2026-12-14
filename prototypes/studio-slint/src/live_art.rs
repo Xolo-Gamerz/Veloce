@@ -23,7 +23,43 @@ pub(super) struct Art {
     bytes: usize,
 }
 
+pub(super) fn valid_cover_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(super) fn import_cover(path: &std::path::Path, dir: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut data = Vec::new();
+    std::fs::File::open(path).ok()?.take(4*1024*1024+1).read_to_end(&mut data).ok()?;
+    if data.len() > 4*1024*1024 { return None; }
+    let mut reader = image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64*1024*1024);
+    reader.limits(limits);
+    let im = reader.decode().ok()?;
+    let edge = im.width().min(im.height());
+    if edge == 0 { return None; }
+    let rgb = im.crop_imm((im.width()-edge)/2,(im.height()-edge)/2,edge,edge)
+        .resize_exact(256,256,image::imageops::FilterType::Triangle).into_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg,85)
+        .encode(&rgb,256,256,image::ExtendedColorType::Rgb8).ok()?;
+    let key = format!("{:x}",Sha256::digest(&jpeg));
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::write(dir.join(format!("{key}.jpg")),jpeg).ok()?;
+    Some(key)
+}
+
 fn fetch(key: &Key) -> Option<Vec<u8>> {
+    if let Some(id) = key.0.strip_prefix("mix:") {
+        if !valid_cover_key(id) { return None; }
+        let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Veloce").join("covers").join(format!("{id}.jpg"));
+        let mut data = Vec::new();
+        std::fs::File::open(path).ok()?.take((MAX_RESPONSE+1) as u64).read_to_end(&mut data).ok()?;
+        return decode(data,key.1);
+    }
     let url = if veloce::providers::catalog::valid_id(&key.0) {
         format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", key.0)
     } else {

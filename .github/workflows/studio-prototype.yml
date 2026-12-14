@@ -84,6 +84,7 @@ jobs:
     timeout-minutes: 25
     env:
       SLINT_BACKEND: winit-software
+      SLINT_SCALE_FACTOR: '1'
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
@@ -107,6 +108,19 @@ jobs:
           & $exe studio-smoke studio-fixture.wav
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item $exe veloce-studio.exe
+          exit 0
+      - name: Test production playlist row drag and persistent order
+        working-directory: prototypes/studio-slint
+        run: python verify_live_drag.py
+      - name: Check physical-output track transition if endpoint exists
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
+          & $exe device-smoke
+          if ($LASTEXITCODE -eq 0) {
+            & $exe studio-transition-device studio-fixture.wav
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Warning 'No usable hardware output endpoint; physical playback remains unverified.' }
           exit 0
       - uses: actions/upload-artifact@v7.0.2
         with:

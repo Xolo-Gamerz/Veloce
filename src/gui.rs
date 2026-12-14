@@ -381,7 +381,12 @@ impl Desktop {
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
-            if snapshot.skipped > 0 && self.snapshot.as_ref().is_none_or(|old| snapshot.skipped > old.skipped) {
+            if snapshot.skipped > 0
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|old| snapshot.skipped > old.skipped)
+            {
                 self.notice = "Unavailable track skipped".to_owned();
             }
             self.list = (*snapshot.list).clone();
