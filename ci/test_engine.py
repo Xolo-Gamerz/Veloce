@@ -91,6 +91,9 @@ def main():
         env = dict(os.environ, VELOCE_YT_DLP=helper, VELOCE_TEST_PIPE_AAC=str(media),
                    VELOCE_TEST_PIPE_DURATION=str(duration), VELOCE_TEST_PIPE_GATE=str(gate))
         env.pop("VELOCE_PIPE_KIB", None)
+        env.pop("SONDLE_YT_DLP", None)
+        env.pop("SONDLE_QUICKJS", None)
+        env.pop("VELOCE_QUICKJS", None)
         # Test real GUI queue lookahead using a deliberately slow fake resolver.
         # Verify one launch per track, ready compressed data at promotion, and
         # removal of a pending track while the current song is still playing.
