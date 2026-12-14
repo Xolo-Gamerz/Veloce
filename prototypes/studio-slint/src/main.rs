@@ -160,6 +160,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     bind!(on_like_track, |s,w,id| { if s.likes.contains(&id) { s.likes.retain(|x| *x != id); } else if id >= 0 { s.likes.push(id); } });
     bind!(on_play_next, |s,w,id| { if id != s.current { s.queue.retain(|x| *x != id); s.queue.insert(0,id); } });
     bind!(on_clear_queue, |s,w| { s.queue.clear(); });
+    bind!(on_select_queued, |s,w,id| { s.select(id); reset_position(&w); });
+    bind!(on_toggle_autoplay, |s,w| { w.set_autoplay(!w.get_autoplay()); });
+    bind!(on_reorder_track, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) { let j = (i as i64 + i64::from(step)).clamp(0,s.queue.len() as i64 - 1) as usize; let item = s.queue.remove(i); s.queue.insert(j,item); } });
     bind!(on_move_queue, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) && let Some(j) = i.checked_add_signed(step.signum() as isize) && j < s.queue.len() { s.queue.swap(i,j); } });
     bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_select_track, |s,w,id| { s.select(id); reset_position(&w); });
@@ -246,6 +249,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.get_page(), 6);
         assert_eq!(ui.get_collections().row_count(), 3);
         println!("studio_actions=PASS");
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|x| x == "--restore-probe") {
+        ui.set_drawer(false);
+        ui.set_playing(false);
+        ui.window().set_size(slint::LogicalSize::new(820.0, 600.0));
+        ui.run()?;
         return Ok(());
     }
     if args.get(1).is_some_and(|x| x == "--snapshot") {

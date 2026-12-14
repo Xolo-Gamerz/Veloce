@@ -157,7 +157,7 @@ fn run() -> Result<()> {
                 } else {
                     catalog::collection_tracks(value, mode == "album-tracks")
                 };
-                println!("{}", catalog::encode(result, None, 0));
+                println!("{}", catalog::encode_collection_tracks(result));
             }
             _ => return Err("invalid collection mode".into()),
         }

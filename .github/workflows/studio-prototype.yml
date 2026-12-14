@@ -5,6 +5,7 @@ on:
     paths:
       - 'prototypes/studio-slint/**'
       - 'src/playlist.rs'
+      - 'src/gui.rs'
       - 'src/providers/catalog.rs'
       - 'src/providers/external.rs'
       - 'src/main.rs'
@@ -58,6 +59,8 @@ jobs:
           }
           python -m pip install pillow
           python verify_snapshots.py
+      - name: Verify visible Windows minimize and restore
+        run: python verify_restore.py
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: studio-native-preview

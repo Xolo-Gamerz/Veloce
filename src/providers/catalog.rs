@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 
 pub const MAX_SONGS: usize = 20;
 const MAX_WIRE_BYTES: usize = 32 * 1024;
+pub const MAX_COLLECTION_TRACKS: usize = 1024;
+pub const MAX_COLLECTION_WIRE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Song {
@@ -87,8 +89,22 @@ fn parse_song(row: &Value) -> Option<Song> {
 }
 
 pub fn encode(result: Result<Vec<Song>>, peak_ws: Option<u64>, elapsed_ms: u128) -> String {
+    encode_bounded(result, peak_ws, elapsed_ms, MAX_SONGS, MAX_WIRE_BYTES)
+}
+
+pub fn encode_collection_tracks(result: Result<Vec<Song>>) -> String {
+    encode_bounded(result, None, 0, MAX_COLLECTION_TRACKS, MAX_COLLECTION_WIRE_BYTES)
+}
+
+fn encode_bounded(
+    result: Result<Vec<Song>>,
+    peak_ws: Option<u64>,
+    elapsed_ms: u128,
+    count: usize,
+    bytes: usize,
+) -> String {
     let mut envelope = match result {
-        Ok(songs) => json!({"version":1,"songs":songs.into_iter().take(MAX_SONGS).map(|s| json!({
+        Ok(songs) => json!({"version":1,"songs":songs.into_iter().take(count).map(|s| json!({
             "kind":"song","id":s.id,"title":s.title,"artist":s.artist,"album":s.album,
             "duration_ms":s.duration_ms,"artwork":s.artwork
         })).collect::<Vec<_>>() }),
@@ -96,7 +112,7 @@ pub fn encode(result: Result<Vec<Song>>, peak_ws: Option<u64>, elapsed_ms: u128)
     };
     envelope["worker_peak_ws_bytes"] = json!(peak_ws);
     envelope["worker_elapsed_ms"] = json!(elapsed_ms);
-    while envelope.to_string().len() >= MAX_WIRE_BYTES {
+    while envelope.to_string().len() >= bytes {
         if let Some(rows) = envelope["songs"].as_array_mut() {
             rows.pop();
         } else {
@@ -114,7 +130,15 @@ pub struct CatalogReport {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
-    if bytes.len() > MAX_WIRE_BYTES {
+    decode_bounded(bytes, MAX_SONGS, MAX_WIRE_BYTES)
+}
+
+pub fn decode_collection_tracks(bytes: &[u8]) -> Result<CatalogReport> {
+    decode_bounded(bytes, MAX_COLLECTION_TRACKS, MAX_COLLECTION_WIRE_BYTES)
+}
+
+fn decode_bounded(bytes: &[u8], count: usize, limit: usize) -> Result<CatalogReport> {
+    if bytes.len() > limit {
         return Err(ProviderError::ResolverOutputTooLarge);
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
@@ -138,7 +162,7 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
     let rows = value["songs"]
         .as_array()
         .ok_or(ProviderError::InvalidResponse)?;
-    if rows.len() > MAX_SONGS {
+    if rows.len() > count {
         return Err(ProviderError::ResolverOutputTooLarge);
     }
     let mut songs = Vec::<Song>::new();
@@ -157,6 +181,14 @@ pub fn decode(bytes: &[u8]) -> Result<CatalogReport> {
 
 #[cfg(feature = "catalog")]
 fn project(items: impl IntoIterator<Item = rustypipe::model::TrackItem>) -> Vec<Song> {
+    project_bounded(items, MAX_SONGS)
+}
+
+#[cfg(feature = "catalog")]
+fn project_bounded(
+    items: impl IntoIterator<Item = rustypipe::model::TrackItem>,
+    limit: usize,
+) -> Vec<Song> {
     let mut songs = Vec::<Song>::new();
     for t in items {
         if !t.track_type.is_track() || !valid_id(&t.id) || songs.iter().any(|s| s.id == t.id) {
@@ -192,7 +224,7 @@ fn project(items: impl IntoIterator<Item = rustypipe::model::TrackItem>) -> Vec<
                 .filter(|ms| *ms > 0 && *ms <= 86_400_000),
             artwork,
         });
-        if songs.len() == MAX_SONGS {
+        if songs.len() == limit {
             break;
         }
     }
@@ -427,9 +459,11 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
             let tracks = if album {
                 q.music_album(id).await?.tracks
             } else {
-                q.music_playlist(id).await?.tracks.items
+                let mut playlist = q.music_playlist(id).await?;
+                playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS).await?;
+                playlist.tracks.items
             };
-            Ok::<_, rustypipe::error::Error>(project(tracks))
+            Ok::<_, rustypipe::error::Error>(project_bounded(tracks, MAX_COLLECTION_TRACKS))
         })
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?;
@@ -460,6 +494,23 @@ pub fn collection_fixture(album: bool) -> Vec<CollectionRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_tracks_have_separate_bounded_wire() {
+        let tracks: Vec<_> = (0..100)
+            .map(|i| Song {
+                id: format!("{i:011}"),
+                title: format!("Song {i}"),
+                artist: "Artist".into(),
+                album: None,
+                duration_ms: Some(120_000),
+                artwork: None,
+            })
+            .collect();
+        let wire = encode_collection_tracks(Ok(tracks.clone()));
+        assert_eq!(decode_collection_tracks(wire.as_bytes()).unwrap().songs, tracks);
+        assert!(decode(wire.as_bytes()).is_err());
+    }
+
     #[test]
     fn collection_wire_roundtrip_and_validation() {
         for album in [true, false] {

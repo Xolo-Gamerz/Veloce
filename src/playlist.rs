@@ -3,6 +3,7 @@ use crate::media::Entry;
 use std::collections::VecDeque;
 
 pub const LIMIT: usize = 32;
+pub const QUEUE_LIMIT: usize = 1024;
 
 #[derive(Clone)]
 pub struct Item {
@@ -110,7 +111,7 @@ impl Playlist {
     }
 
     pub fn add(&mut self, item: Item) -> bool {
-        if self.upcoming.len() >= LIMIT || self.contains(&item.entry) {
+        if self.upcoming.len() >= QUEUE_LIMIT || self.contains(&item.entry) {
             return false;
         }
         self.upcoming.push_back(item);
@@ -155,15 +156,64 @@ impl Playlist {
         self.play_now(item)
     }
 
-    fn next_index(&mut self) -> usize {
-        if !self.shuffle || self.upcoming.len() < 2 {
-            return 0;
+    pub fn set_shuffle(&mut self, enabled: bool) {
+        if enabled && !self.shuffle {
+            self.shuffle = true;
+            self.shuffle_upcoming();
+        } else {
+            self.shuffle = enabled;
         }
-        // Local, non-cryptographic random choice; no new dependency.
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        (self.rng % self.upcoming.len() as u64) as usize
+    }
+
+    fn shuffle_upcoming(&mut self) {
+        for i in (1..self.upcoming.len()).rev() {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 7;
+            self.rng ^= self.rng << 17;
+            let j = (self.rng % (i as u64 + 1)) as usize;
+            self.upcoming.swap(i, j);
+        }
+    }
+
+    /// Select a track from a collection and enqueue its successors. In shuffle
+    /// mode the remaining collection is shuffled exactly once, not per advance.
+    pub fn play_context(&mut self, items: Vec<Item>, start: usize, shuffle: bool) -> bool {
+        let Some(first) = items.get(start).cloned() else {
+            return false;
+        };
+        self.upcoming.clear();
+        let switched = self.play_now(first);
+        self.enrolled = true;
+        let include_prefix = shuffle || self.repeat == Repeat::All;
+        for (i, item) in items.into_iter().enumerate() {
+            if i > start || (i < start && include_prefix) {
+                self.add(item);
+            }
+        }
+        self.shuffle = shuffle;
+        if shuffle {
+            self.shuffle_upcoming();
+        }
+        switched
+    }
+
+    /// Move an existing item by an arbitrary signed offset, preserving all
+    /// intervening items and never touching the current track.
+    pub fn move_upcoming(&mut self, entry: &Entry, delta: i32) -> bool {
+        let Some(from) = self.upcoming.iter().position(|i| &i.entry == entry) else {
+            return false;
+        };
+        let to = (from as i64 + i64::from(delta))
+            .clamp(0, self.upcoming.len() as i64 - 1) as usize;
+        if from == to {
+            return false;
+        }
+        if let Some(item) = self.upcoming.remove(from) {
+            self.upcoming.insert(to, item);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn advance(&mut self, natural: bool) -> bool {
@@ -177,14 +227,13 @@ impl Playlist {
         if let Some(old) = self.current.take() {
             if self.repeat == Repeat::All
                 && (self.enrolled || natural)
-                && self.upcoming.len() < LIMIT
+                && self.upcoming.len() < QUEUE_LIMIT
             {
                 self.upcoming.push_back(old.clone());
             }
             self.remember(old);
         }
-        let index = self.next_index();
-        self.current = self.upcoming.remove(index);
+        self.current = self.upcoming.pop_front();
         self.enrolled = self.current.is_some();
         self.current.is_some()
     }
@@ -276,14 +325,50 @@ mod tests {
     }
 
     #[test]
+    fn collection_playback_and_move_preserve_order_beyond_32() {
+        let tracks: Vec<_> = (0..100).map(|i| item(&format!("{i:011}"))).collect();
+        let mut p = Playlist::default();
+        assert!(p.play_context(tracks.clone(), 10, false));
+        assert_eq!(p.upcoming.len(), 89);
+        assert!(p.move_upcoming(&tracks[90].entry, -79));
+        assert_eq!(p.upcoming[0].entry, tracks[90].entry);
+        assert_eq!(p.upcoming[1].entry, tracks[11].entry);
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, tracks[90].entry);
+        let mut count = 1;
+        while p.advance(true) {
+            count += 1;
+        }
+        assert_eq!(count, 89);
+    }
+
+    #[test]
+    fn repeat_all_shuffle_replays_complete_cycles() {
+        let tracks: Vec<_> = (0..60).map(|i| item(&format!("{i:011}"))).collect();
+        let mut p = Playlist::default();
+        p.repeat = Repeat::All;
+        assert!(p.play_context(tracks, 0, true));
+        let mut first = Vec::new();
+        for _ in 0..60 {
+            first.push(p.current.as_ref().unwrap().entry.clone());
+            assert!(p.advance(true));
+        }
+        for i in 0..first.len() {
+            assert!(!first[..i].contains(&first[i]));
+        }
+        for entry in first {
+            assert_eq!(p.current.as_ref().unwrap().entry, entry);
+            assert!(p.advance(true));
+        }
+    }
+
+    #[test]
     fn shuffle_preserves_membership_and_does_not_duplicate() {
-        let mut p = Playlist {
-            shuffle: true,
-            ..Playlist::default()
-        };
+        let mut p = Playlist::default();
         for i in 0..LIMIT {
             assert!(p.add(item(&format!("{i:011}"))));
         }
+        p.set_shuffle(true);
         let mut seen = Vec::new();
         while p.advance(true) {
             seen.push(p.current.as_ref().unwrap().entry.clone());

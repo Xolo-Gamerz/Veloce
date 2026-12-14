@@ -845,7 +845,11 @@ impl Drop for Job {
     }
 }
 
-fn drain(mut input: impl Read) -> io::Result<(Vec<u8>, bool)> {
+fn drain(input: impl Read) -> io::Result<(Vec<u8>, bool)> {
+    drain_bounded(input, LIMIT)
+}
+
+fn drain_bounded(mut input: impl Read, limit: usize) -> io::Result<(Vec<u8>, bool)> {
     let mut output = Vec::new();
     let mut buffer = [0; 4096];
     let mut oversized = false;
@@ -854,7 +858,7 @@ fn drain(mut input: impl Read) -> io::Result<(Vec<u8>, bool)> {
         if n == 0 {
             return Ok((output, oversized));
         }
-        let keep = n.min(LIMIT.saturating_sub(output.len()));
+        let keep = n.min(limit.saturating_sub(output.len()));
         output.extend_from_slice(&buffer[..keep]);
         oversized |= n > keep;
     }
@@ -909,14 +913,28 @@ pub fn collection_request(mode: &str, value: &str, fixture: bool) -> Result<Vec<
         })
         .arg(mode)
         .arg(value);
-    Ok(execute_with_gate(command, TIMEOUT, &SEARCH_FLIGHT)?.stdout)
+    let limit = if matches!(mode, "album-tracks" | "playlist-tracks") {
+        super::catalog::MAX_COLLECTION_WIRE_BYTES
+    } else {
+        LIMIT
+    };
+    Ok(execute_bounded(command, TIMEOUT, &SEARCH_FLIGHT, limit)?.stdout)
 }
 
 fn execute(command: Command, timeout: Duration) -> Result<Output> {
     execute_with_gate(command, timeout, &SINGLE_FLIGHT)
 }
 
-fn execute_with_gate(mut command: Command, timeout: Duration, gate: &Mutex<()>) -> Result<Output> {
+fn execute_with_gate(command: Command, timeout: Duration, gate: &Mutex<()>) -> Result<Output> {
+    execute_bounded(command, timeout, gate, LIMIT)
+}
+
+fn execute_bounded(
+    mut command: Command,
+    timeout: Duration,
+    gate: &Mutex<()>,
+    limit: usize,
+) -> Result<Output> {
     let _flight = gate
         .lock()
         .map_err(|_| ProviderError::ResolverProcessControl)?;
@@ -944,7 +962,7 @@ fn execute_with_gate(mut command: Command, timeout: Duration, gate: &Mutex<()>) 
     let (out_tx, out_rx) = mpsc::sync_channel(1);
     let (err_tx, err_rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = out_tx.send(drain(stdout));
+        let _ = out_tx.send(drain_bounded(stdout, limit));
     });
     std::thread::spawn(move || {
         let _ = err_tx.send(drain(stderr));

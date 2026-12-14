@@ -1179,7 +1179,7 @@ impl Desktop {
         }
         if shuffle {
             self.edit_list(false, |list| {
-                list.shuffle = !list.shuffle;
+                list.set_shuffle(!list.shuffle);
                 true
             });
         }
