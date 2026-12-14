@@ -178,6 +178,7 @@ impl RecoveringAudio {
 impl Drop for RecoveringAudio {
     fn drop(&mut self) {
         self.reader.cancel();
+        super::SINGLE_FLIGHT.wake_cancelled();
         if let Some(reader) = self.active.lock().unwrap().as_ref() {
             reader.cancel();
         }
@@ -212,7 +213,7 @@ fn run(
             return Err(ProviderError::MediaPipeReadFailed);
         }
         stats.attempts += 1;
-        let mut pipe = resolver.stream_with_capacity(id, pipe_buffer::CHUNK)?;
+        let mut pipe = resolver.stream_with_capacity(id, pipe_buffer::CHUNK, Some(producer))?;
         jobs.lock().unwrap().add(pipe.duplicate_job()?);
         let mut reader = pipe.reader();
         {
