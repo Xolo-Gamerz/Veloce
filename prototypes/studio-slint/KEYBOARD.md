@@ -1,5 +1,5 @@
 # Keyboard shortcuts
-These shortcuts work in the focused Veloce window, not globally. Native Windows media keys remain handled by the existing System Media Transport Controls.
+These shortcuts work in the focused Sondle window, not globally. Native Windows media keys remain handled by the existing System Media Transport Controls.
 | Key | Action |
 | --- | --- |
 | Space | Play/pause |
@@ -11,5 +11,10 @@ These shortcuts work in the focused Veloce window, not globally. Native Windows 
 | R | Cycle repeat |
 | L | Like / unlike |
 | Ctrl+K | Focus search |
+| Ctrl+J | Toggle the queue drawer |
+| Ctrl+O | Open the audio source page |
+| Ctrl+N | Create a playlist |
+| Up / Down in search | Highlight a suggestion |
+| Enter in search | Submit the highlighted suggestion or current query |
 | Escape | Dismiss overlay or return focus to player |
 Playback shortcuts do not intercept text input or modal editing. Repeated key-down events do not repeatedly toggle playback or other switches. No new runtime dependencies or global keyboard hooks.
