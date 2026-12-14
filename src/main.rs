@@ -52,6 +52,10 @@ fn run() -> Result<()> {
         return gui::run(entries, false);
     }
     #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("gui-prefetch-smoke")) {
+        let entries = args.map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        return session::prefetch_smoke(entries);
+    }
     if command.as_deref() == Some(OsStr::new("indexed-seek-smoke")) {
         let path = args.next().ok_or("missing fragmented audio fixture")?;
         return session::indexed_seek_smoke(&path);

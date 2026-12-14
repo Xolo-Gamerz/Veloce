@@ -1,6 +1,7 @@
 //! Single-output interactive streaming queue. At most one audio resolver job.
 use crate::media::{self, Cancel, Entry};
-use crate::playlist::Playlist;
+use crate::playlist::{Playlist, Repeat};
+use veloce::providers::external::RecoveringAudio;
 use crate::queue::MediaInput;
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use serde_json::{Value, json};
@@ -305,6 +306,7 @@ fn play_track(
     byte_len: Option<u64>,
     hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
+    mut progress: impl FnMut(u64, Option<u64>),
 ) -> crate::Result<Option<Decoded>> {
     let started = Instant::now();
     let input = SharedInput::new(reader, false)?;
@@ -428,6 +430,10 @@ fn play_track(
                 control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":state.track,"rate":rate,"channels":channels}));
             }
         }
+        progress(
+            count * 1000 / (u64::from(rate) * u64::from(channels)),
+            declared_duration.map(|seconds| (seconds * 1000.0) as u64),
+        );
         if device.is_none() {
             for _ in 0..len {
                 rendered.next().ok_or("headless mixer stopped early")?;
@@ -457,17 +463,42 @@ fn run_track(
     entry: &Entry,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
+    run_track_with(control, entry, device, None)
+}
+
+fn run_track_with(
+    control: &Control,
+    entry: &Entry,
+    device: Option<&rodio::mixer::Mixer>,
+    mut lookahead: Option<(&Mutex<LiveQueue>, &mut Lookahead)>,
+) -> crate::Result<Option<(Decoded, media::Finished)>> {
     let started = Instant::now();
+    let prefetched = lookahead.as_mut().and_then(|(_, next)| next.take_for(entry));
+    let prepared = match prefetched {
+        Some(pipe) => media::prepare_recovered(pipe, |cancel| control.attach_cancel(cancel)),
+        None => media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?,
+    };
     let media::Prepared {
         reader,
         byte_len,
         hint,
         mut completion,
-    } = media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?;
+    } = prepared;
+    let transfer = match &completion {
+        media::Completion::Recovered(pipe) => Some(pipe.reader()),
+        _ => None,
+    };
+    let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
     if control.gui {
         eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
     }
-    let decoded = play_track(control, reader, byte_len, hint, device);
+    let decoded = play_track(control, reader, byte_len, hint, device, |position, duration| {
+        if let Some((queue, next)) = lookahead.as_mut() {
+            let transfer_done = may_prefetch
+                && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
+            next.update(queue, entry, position, duration, transfer_done);
+        }
+    });
     if control.action() != Action::Run {
         return Ok(None);
     }
@@ -608,12 +639,14 @@ pub struct PlaybackSnapshot {
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
     pub skipped: u64,
+    pub prefetch_hits: usize,
 }
 
 struct LiveQueue {
     list: Arc<Playlist>,
     accepting: bool,
     skipped: u64,
+    prefetch_hits: usize,
 }
 
 pub struct GuiPlayback {
@@ -640,6 +673,7 @@ impl GuiPlayback {
             list: Arc::new(list),
             accepting: true,
             skipped: 0,
+            prefetch_hits: 0,
         }));
         let control = Arc::new(Control {
             gui: true,
@@ -749,6 +783,7 @@ impl GuiPlayback {
             duration_ms: state.duration_ms,
             phase,
             skipped: queue.skipped,
+            prefetch_hits: queue.prefetch_hits,
         }
     }
 }
@@ -758,6 +793,81 @@ impl Drop for GuiPlayback {
         self.command(PlaybackCommand::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+    }
+}
+
+// A single speculative source. No second resolver is launched until the
+// current transfer has reached verified EOF and released SINGLE_FLIGHT.
+#[derive(Default)]
+struct Lookahead {
+    next: Option<(Entry, RecoveringAudio)>,
+    attempted: Option<Entry>,
+    checked: Option<Instant>,
+    hits: usize,
+}
+
+impl Lookahead {
+    fn take_for(&mut self, entry: &Entry) -> Option<RecoveringAudio> {
+        self.attempted = None;
+        self.checked = None;
+        match self.next.take() {
+            Some((saved, pipe)) if &saved == entry => {
+                self.hits += 1;
+                eprintln!(
+                    "audio_prefetch_hit buffered_bytes={} complete={}",
+                    pipe.reader().queued_bytes(),
+                    pipe.reader().producer_eof()
+                );
+                Some(pipe)
+            }
+            _ => None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        queue: &Mutex<LiveQueue>,
+        current: &Entry,
+        position: u64,
+        duration: Option<u64>,
+        transfer_done: bool,
+    ) {
+        if self.checked.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let (candidate, duration) = {
+            let q = queue.lock().unwrap();
+            if !q.accepting
+                || q.list.repeat == Repeat::One
+                || q.list.current.as_ref().is_none_or(|item| &item.entry != current)
+            {
+                (None, duration)
+            } else {
+                let duration = duration.or_else(|| q.list.current.as_ref().and_then(|i| i.duration_ms));
+                let candidate = q.list.upcoming.front().map(|item| &item.entry)
+                    .filter(|entry| matches!(entry, Entry::External(_)))
+                    .cloned();
+                (candidate, duration)
+            }
+        };
+        if self.attempted != candidate {
+            // Drop/reap a stale job before replacing it. No queue lock held.
+            self.next = None;
+            self.attempted = None;
+        }
+        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
+            return;
+        }
+        if let Some(Entry::External(id)) = candidate.as_ref()
+            && self.attempted.is_none()
+        {
+            self.attempted = candidate.clone();
+            if let Ok(pipe) = RecoveringAudio::open_for_engine(id) {
+                self.next = candidate.map(|entry| (entry, pipe));
+                eprintln!("audio_prefetch_start");
+            }
         }
     }
 }
@@ -775,6 +885,7 @@ fn run_gui_queue(
     };
     let device = output.as_ref().map(|stream| stream.mixer());
     let mut consecutive_failures = 0;
+    let mut lookahead = Lookahead::default();
     loop {
         let entry = {
             let mut q = queue.lock().unwrap();
@@ -793,8 +904,9 @@ fn run_gui_queue(
             }
             item.entry.clone()
         };
-        let result = run_track(control, &entry, device);
+        let result = run_track_with(control, &entry, device, Some((queue, &mut lookahead)));
         let mut q = queue.lock().unwrap();
+        q.prefetch_hits = lookahead.hits;
         match control.end() {
             Action::Quit => break,
             Action::Skip => {} // The explicit command already selected the next item.
@@ -821,6 +933,33 @@ fn run_gui_queue(
         }
     }
     Ok(())
+}
+
+/// Test the exact GUI queue (with a fake resolver in CI), without a physical device.
+pub fn prefetch_smoke(entries: Vec<Entry>) -> crate::Result<()> {
+    if entries.len() != 2 {
+        return Err("prefetch probe requires two external fixtures".into());
+    }
+    let playback = GuiPlayback::start(Playlist::from_entries(entries), 0.5, true);
+    let started = Instant::now();
+    loop {
+        let snapshot = playback.snapshot();
+        match snapshot.phase {
+            PlaybackPhase::Finished => {
+                if snapshot.prefetch_hits != 1 || snapshot.skipped != 0 {
+                    return Err("prefetch was not promoted exactly once".into());
+                }
+                println!("gui_prefetch=PASS hits={} elapsed_ms={}", snapshot.prefetch_hits, started.elapsed().as_millis());
+                return Ok(());
+            }
+            PlaybackPhase::Failed(reason) => return Err(reason.into()),
+            _ => {}
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err("prefetch fixture timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Deterministic fragmented MP4 seek probe. No sound device or network.

@@ -1,6 +1,9 @@
-//! Bounded byte queue for forward-only compressed audio. No disk staging.
+//! Bounded forward-only compressed audio FIFO; optional delete-on-close disk ring.
 use std::collections::VecDeque;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,8 +24,116 @@ pub(super) fn capacity(value: Option<&str>) -> Option<usize> {
         .map(|kib| kib * 1024)
 }
 
+static NEXT_DISK: AtomicU64 = AtomicU64::new(0);
+
+struct DiskRing {
+    file: File,
+    capacity: usize,
+    head: usize,
+    len: usize,
+}
+
+impl DiskRing {
+    fn new(capacity: usize) -> io::Result<Self> {
+        let file = loop {
+            let path = std::env::temp_dir().join(format!(
+                "veloce-prefetch-{}-{}.tmp",
+                std::process::id(),
+                NEXT_DISK.fetch_add(1, Ordering::Relaxed)
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .custom_flags(0x04000000) // FILE_FLAG_DELETE_ON_CLOSE
+                .open(path)
+            {
+                Ok(file) => break file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        };
+        Ok(Self {
+            file,
+            capacity,
+            head: 0,
+            len: 0,
+        })
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
+        debug_assert!(bytes.len() <= self.capacity - self.len);
+        let tail = (self.head + self.len) % self.capacity;
+        let first = bytes.len().min(self.capacity - tail);
+        self.file.seek(SeekFrom::Start(tail as u64))?;
+        self.file.write_all(&bytes[..first])?;
+        if first < bytes.len() {
+            self.file.seek(SeekFrom::Start(0))?;
+            self.file.write_all(&bytes[first..])?;
+        }
+        self.len += bytes.len();
+        Ok(())
+    }
+
+    fn pop(&mut self, bytes: &mut [u8]) -> io::Result<()> {
+        debug_assert!(bytes.len() <= self.len);
+        let first = bytes.len().min(self.capacity - self.head);
+        self.file.seek(SeekFrom::Start(self.head as u64))?;
+        self.file.read_exact(&mut bytes[..first])?;
+        if first < bytes.len() {
+            self.file.seek(SeekFrom::Start(0))?;
+            self.file.read_exact(&mut bytes[first..])?;
+        }
+        self.head = (self.head + bytes.len()) % self.capacity;
+        self.len -= bytes.len();
+        Ok(())
+    }
+}
+
+enum Buffer {
+    Ram(VecDeque<u8>),
+    Disk(DiskRing),
+}
+
+impl Buffer {
+    fn len(&self) -> usize {
+        match self {
+            Self::Ram(queue) => queue.len(),
+            Self::Disk(queue) => queue.len,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Ram(queue) => {
+                queue.extend(bytes);
+                Ok(())
+            }
+            Self::Disk(queue) => queue.push(bytes),
+        }
+    }
+
+    fn pop(&mut self, output: &mut [u8]) -> io::Result<()> {
+        match self {
+            Self::Ram(queue) => {
+                let (first, second) = queue.as_slices();
+                let split = output.len().min(first.len());
+                output[..split].copy_from_slice(&first[..split]);
+                output[split..].copy_from_slice(&second[..output.len() - split]);
+                queue.drain(..output.len());
+                Ok(())
+            }
+            Self::Disk(queue) => queue.pop(output),
+        }
+    }
+}
+
 struct State {
-    queue: VecDeque<u8>,
+    queue: Buffer,
     consumed: u64,
     received: u64,
     high_water: usize,
@@ -51,12 +162,20 @@ pub struct PipeAudioReader {
 
 impl PipeAudioReader {
     pub(super) fn new(capacity: usize) -> Self {
+        Self::with_buffer(capacity, Buffer::Ram(VecDeque::with_capacity(capacity)))
+    }
+
+    pub(super) fn new_disk(capacity: usize) -> io::Result<Self> {
+        Ok(Self::with_buffer(capacity, Buffer::Disk(DiskRing::new(capacity)?)))
+    }
+
+    fn with_buffer(capacity: usize, queue: Buffer) -> Self {
         Self {
             shared: Arc::new(Shared {
                 capacity,
                 started: Instant::now(),
                 state: Mutex::new(State {
-                    queue: VecDeque::with_capacity(capacity),
+                    queue,
                     consumed: 0,
                     received: 0,
                     high_water: 0,
@@ -79,7 +198,7 @@ impl PipeAudioReader {
         self.shared.state.lock().unwrap().received
     }
 
-    pub(super) fn queued_bytes(&self) -> usize {
+    pub fn queued_bytes(&self) -> usize {
         self.shared.state.lock().unwrap().queue.len()
     }
 
@@ -113,7 +232,11 @@ impl PipeAudioReader {
                 return false;
             }
             let n = bytes.len().min(shared.capacity - state.queue.len());
-            state.queue.extend(&bytes[..n]);
+            if let Err(error) = state.queue.push(&bytes[..n]) {
+                state.producer_error = Some(error.kind());
+                shared.readable.notify_all();
+                return false;
+            }
             state.high_water = state.high_water.max(state.queue.len());
             bytes = &bytes[n..];
             shared.readable.notify_one();
@@ -185,11 +308,12 @@ impl Read for PipeAudioReader {
             }
             if !state.queue.is_empty() {
                 let n = output.len().min(state.queue.len());
-                let (first, second) = state.queue.as_slices();
-                let split = n.min(first.len());
-                output[..split].copy_from_slice(&first[..split]);
-                output[split..n].copy_from_slice(&second[..n - split]);
-                state.queue.drain(..n);
+                if let Err(error) = state.queue.pop(&mut output[..n]) {
+                    state.read_failure = Some(error.kind());
+                    state.cancelled = true;
+                    shared.writable.notify_all();
+                    return Err(error);
+                }
                 state.consumed += n as u64;
                 shared.writable.notify_one();
                 return Ok(n);
@@ -276,6 +400,40 @@ mod tests {
             assert_eq!(state.received, state.consumed);
             assert!(state.queue.is_empty());
         }
+    }
+
+    #[test]
+    fn disk_ring_wraps_and_preserves_bytes() {
+        let mut reader = PipeAudioReader::new_disk(32).unwrap();
+        assert!(reader.push(b"abcdefghijklmnopqrstuvwxyz012345"));
+        let mut first = [0; 24];
+        reader.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"abcdefghijklmnopqrstuvwx");
+        assert!(reader.push(b"ABCDEFGHIJKLMNOPQRSTUVWX"));
+        reader.end(None);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"yz012345ABCDEFGHIJKLMNOPQRSTUVWX");
+        let state = reader.shared.state.lock().unwrap();
+        assert_eq!(state.high_water, 32);
+        let Buffer::Disk(disk) = &state.queue else {
+            panic!("expected disk buffer");
+        };
+        assert!(disk.file.metadata().unwrap().len() <= 32);
+    }
+
+    #[test]
+    fn disk_ring_backpressure_and_cancel() {
+        let reader = PipeAudioReader::new_disk(32).unwrap();
+        let writer = reader.clone();
+        let worker = std::thread::spawn(move || writer.push(&[1; 64]));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while reader.shared.state.lock().unwrap().waits == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        reader.cancel();
+        assert!(!worker.join().unwrap());
     }
 
     #[test]
