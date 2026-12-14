@@ -273,7 +273,7 @@ export component Studio inherits Window {
             Image { x: 5px; y: 5px; width: 20px; height: 20px; source: @image-url("assets/wave.svg"); colorize: Theme.on-accent; }
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.navigate(0); } }
         }
-        Label { x: 57px; y: 6px; width: 122px; height: 30px; text: "veloce."; font-size: 23px; font-weight: 700; visible: !root.compact; }
+        Label { x: 57px; y: 0px; width: 122px; height: 36px; text: "veloce."; font-size: 23px; font-weight: 700; visible: !root.compact; }
         Kicker { x: 59px; y: 34px; width: 120px; height: 14px; text: "S I G N A L / 04"; font-size: 9px; visible: !root.compact; }
         if root.width > 900px: IconButton { x: root.rail-w; y: 11px; width: 36px; height: 36px; glyph: @image-url("assets/back.svg"); available: root.can-back; clicked => { root.back(); } }
         if root.width > 900px: IconButton { x: root.rail-w+40px; y: 11px; width: 36px; height: 36px; glyph: @image-url("assets/forward.svg"); available: root.can-forward; clicked => { root.forward(); } }
@@ -321,10 +321,10 @@ export component Studio inherits Window {
         viewport-width: self.width;
         viewport-height: max(self.height, root.home ? root.home-height : root.page == 11 ? 470px : root.collection-grid ? root.collection-y+max(78px,root.grid-h)+52px : root.song-y+max(78px,root.songs.length*65px)+62px);
         Rectangle { x: (root.main-w - root.content-w)/2; y: 22px; width: root.content-w; height: main-scroll.viewport-height - 22px; background: transparent;
-            if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: 0px; width: parent.width; height: 42px; text: root.heading; font-size: 32px; font-weight: 680; }
-            if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: 44px; width: parent.width; height: 24px; text: root.description; font-size: 13px; color: Theme.muted; }
+            if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: 0px; width: parent.width; height: 46px; text: root.heading; font-size: 32px; font-weight: 680; }
+            if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: 47px; width: parent.width; height: 24px; text: root.description; font-size: 13px; color: Theme.muted; }
             if root.home: Kicker { x: 0px; y: 0px; width: parent.width; height: 16px; text: "Y O U R  L I S T E N I N G  R O O M   —   01"; }
-            if root.home: Label { x: 0px; y: 21px; width: parent.width - (root.content-w >= 470px ? 110px : 0px); height: 46px; text: "Make some noise."; font-size: clamp(root.content-w/24px,32,44)*1px; font-weight: 700; }
+            if root.home: Label { x: 0px; y: 17px; width: parent.width - (root.content-w >= 470px ? 110px : 0px); height: 60px; text: "Make some noise."; font-size: clamp(root.content-w/24px,32,44)*1px; font-weight: 700; }
             if root.home && root.content-w >= 470px: Kicker { x: parent.width - 115px; y: 25px; width: 115px; height: 16px; horizontal-alignment: right; text: "THE SESSION"; font-size: 9px; }
             if root.home && root.content-w >= 470px: Label { x: parent.width - 115px; y: 43px; width: 115px; height: 24px; horizontal-alignment: right; text: "\{root.queue-count} on deck"; font-size: 17px; font-weight: 600; }
             if root.home: Rectangle { x: 0px; y: 82px; width: parent.width; height: root.stage-h; border-radius: 15px; background: #27232e; border-width: 1px; border-color: #40364f;
@@ -334,7 +334,7 @@ export component Studio inherits Window {
                 Cover { x: parent.width - art-w - 20px; y: (parent.height - art-w)/2 - 2px; width: art-w; height: art-w; art: root.hero.art; photo: root.hero.cover; has-photo: root.hero.has-cover; border-radius: 5px; }
                 Kicker { x: parent.width - 75px; y: parent.height - 17px; width: 62px; height: 13px; text: "V / 01"; horizontal-alignment: right; }
                 Kicker { x: 20px; y: 18px; width: text-w; height: 17px; color: Theme.accent; text: root.hero.id < 0 ? "READY / FIND MUSIC" : root.playing ? "●  ON AIR / NOW PLAYING" : "●  PAUSED / NOW PLAYING"; }
-                Label { x: 20px; y: 45px; width: text-w; height: 42px; text: root.hero.title; font-size: root.content-w < 470px ? 23px : clamp(root.content-w/25px,25,35)*1px; font-weight: 700; }
+                Label { x: 20px; y: 36px; width: text-w; height: 54px; text: root.hero.title; font-size: root.content-w < 470px ? 23px : clamp(root.content-w/25px,25,35)*1px; font-weight: 700; }
                 Label { x: 20px; y: 88px; width: text-w; height: 22px; text: root.hero.artist; font-size: 13px; color: Theme.muted; }
                 Primary { x: 20px; y: 119px; width: 132px; height: 35px; glyph: root.hero.id < 0 ? @image-url("assets/search.svg") : @image-url("assets/expand.svg"); label: root.hero.id < 0 ? "Explore" : "Focus mode"; clicked => { if root.hero.id < 0 { root.navigate(1); input.focus(); } else { root.navigate(11); } } }
                 if root.hero.id >= 0 && root.content-w >= 470px: IconButton { x: 159px; y: 119px; width: 35px; height: 35px; glyph: @image-url("assets/heart.svg"); heart: true; active: root.hero.liked; clicked => { root.like-track(root.hero.id); } }
@@ -374,7 +374,7 @@ export component Studio inherits Window {
                     Image { x: parent.width*0.29; y: parent.height*0.29; width: parent.width*0.42; height: self.width; source: @image-url("assets/heart-filled.svg"); colorize: Theme.red; }
                 }
                 Kicker { x: parent.cover-w+37px; y: 18px; width: parent.width - self.x - 12px; height: 17px; text: root.page == 4 ? "THE HEART COLLECTION" : root.detail-kind; color: Theme.accent; }
-                Label { x: parent.cover-w+37px; y: 43px; width: parent.width - self.x - 12px; height: 46px; text: root.heading+"."; font-size: clamp(root.content-w/21px,26,39)*1px; font-weight: 700; }
+                Label { x: parent.cover-w+37px; y: 35px; width: parent.width - self.x - 12px; height: 56px; text: root.heading+"."; font-size: clamp(root.content-w/21px,26,39)*1px; font-weight: 700; }
                 Label { x: parent.cover-w+37px; y: 91px; width: parent.width - self.x - 12px; height: 25px; text: root.description; font-size: 13px; color: Theme.muted; }
                 Label { x: parent.cover-w+37px; y: 124px; width: 62px; height: 30px; text: "\{root.page == 4 ? root.like-count : root.detail-count}"; font-size: 20px; font-weight: 650; }
                 Kicker { x: parent.cover-w+37px; y: 156px; width: 64px; height: 18px; text: "TRACKS"; }
@@ -528,7 +528,7 @@ export component Studio inherits Window {
         Rectangle { x: (parent.width - 410px)/2; y: (parent.height - 318px)/2; width: 410px; height: 318px; border-radius: 16px; background: Theme.panel; border-width: 1px; border-color: Theme.line;
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
             Kicker { x: 22px; y: 19px; width: 330px; height: 15px; text: "THE RECORD CRATE / PERSONAL MIX"; color: Theme.accent; }
-            Label { x: 22px; y: 40px; width: 330px; height: 35px; text: root.playlist-form == 1 ? "Start a new mix." : "Edit your mix."; font-size: 24px; font-weight: 700; }
+            Label { x: 22px; y: 40px; width: 330px; height: 38px; text: root.playlist-form == 1 ? "Start a new mix." : "Edit your mix."; font-size: 24px; font-weight: 700; }
             IconButton { x: parent.width - 48px; y: 20px; glyph: @image-url("assets/close.svg"); clicked => { root.playlist-form = 0; } }
             Label { x: 22px; y: 91px; width: 360px; height: 22px; text: "Playlist name"; font-size: 13px; font-weight: 600; }
             Rectangle { x: 22px; y: 117px; width: 366px; height: 42px; border-radius: 9px; background: Theme.bg; border-width: 1px; border-color: Theme.line;

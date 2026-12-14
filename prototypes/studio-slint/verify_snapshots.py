@@ -37,15 +37,18 @@ def verify(name,width,height):
         check(im,width-5,72,RAIL,"sidecar starts below header")
         check(im,width-5,height-103,RAIL,"sidecar reaches dock")
         has(im,(width-265,92,width-60,126),TEXT,10,"on deck heading")
-    has(im,(17,14,47,44),ACCENT,100,"brand")
+    has(im,(17,14,47,44),ACCENT,100,"brand icon")
+    has(im,(57,0,179,36),TEXT,12,"brand wordmark")
     has(im,(width//2-25,height-56,width//2+25,height-10),ACCENT,180,"centered playback button")
     active={"home":90,"search":130,"albums":278,"playlists":318,"narrow":90,"empty-home":90,"empty-playlists":318,"detail":318,"focus":170,"wide":90,"liked":238}.get(name)
     if active is not None:
         has(im,(10,active,rail-10,active+37),SELECTION,100,f"{name} active rail")
+    if name in ("search","albums","playlists","empty-playlists"):
+        has(im,(start,80,start+min(450,content),126),TEXT,20,f"{name} page title")
     if name in ("home","narrow","empty-home","wide"):
-        has(im,(start,100,start+min(350,content),148),TEXT,10,"listening room title")
+        has(im,(start,97,start+min(550,content),157),TEXT,20,"listening room title")
         check(im,start+25,170,(39,35,46),"stage padding")
-        has(im,(start+5,80+82+45,start+min(320,content),80+82+87),TEXT,10,"stage title")
+        has(im,(start+5,80+82+36,start+min(450,content),80+82+90),TEXT,20,"stage title")
         if width>1600:
             check(im,rail+8,170,BG,"capped central content")
     if name=="liked":
