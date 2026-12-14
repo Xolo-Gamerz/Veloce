@@ -306,6 +306,7 @@ fn play_track(
     hint: Option<&str>,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<Decoded>> {
+    let started = Instant::now();
     let input = SharedInput::new(reader, false)?;
     let build = |input: SharedInput| -> crate::Result<Decoder<SharedInput>> {
         let mut builder = Decoder::builder().with_data(input);
@@ -342,6 +343,7 @@ fn play_track(
     let mut count = 0u64;
     let mut fingerprint = 0xcbf29ce484222325u64;
     let mut eof = false;
+    let mut first_pcm = true;
     loop {
         if !control.wait_running() {
             return Ok(None);
@@ -373,7 +375,12 @@ fn play_track(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let samples: Vec<_> = source.by_ref().take(block).collect();
+        let frames = if first_pcm && control.gui && device.is_some() {
+            (rate as usize / 20) * usize::from(channels)
+        } else {
+            block
+        };
+        let samples: Vec<_> = source.by_ref().take(frames).collect();
         if !control.wait_running() {
             return Ok(None);
         }
@@ -405,12 +412,16 @@ fn play_track(
                 continue;
             }
             sink.append(SamplesBuffer::new(channels, rate, samples));
-            let first = count == 0;
+            let first = first_pcm;
+            first_pcm = false;
             count += len as u64;
             state.decoded_ms =
                 (count as f64 * 1000.0 / (f64::from(rate) * f64::from(channels))) as u64;
             state.phase = "playing";
             if first {
+                if control.gui {
+                    eprintln!("audio_decoder_first_pcm_ms={}", started.elapsed().as_millis());
+                }
                 control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":state.track,"rate":rate,"channels":channels}));
             }
         }
@@ -443,12 +454,16 @@ fn run_track(
     entry: &Entry,
     device: Option<&rodio::mixer::Mixer>,
 ) -> crate::Result<Option<(Decoded, media::Finished)>> {
+    let started = Instant::now();
     let media::Prepared {
         reader,
         byte_len,
         hint,
         mut completion,
     } = media::open(entry, control.gui, |cancel| control.attach_cancel(cancel))?;
+    if control.gui {
+        eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
+    }
     let decoded = play_track(control, reader, byte_len, hint, device);
     if control.action() != Action::Run {
         return Ok(None);
@@ -606,10 +621,15 @@ pub struct GuiPlayback {
 }
 
 impl GuiPlayback {
-    pub fn start(mut list: Playlist, volume: f32, headless: bool) -> Self {
+    pub fn start(list: Playlist, volume: f32, headless: bool) -> Self {
+        Self::start_at(list, volume, headless, 0)
+    }
+
+    pub fn start_at(mut list: Playlist, volume: f32, headless: bool, position_ms: u64) -> Self {
         if list.current.is_none() {
             list.advance(false);
         }
+        let initial = list.current.as_ref().map(|item| (item.entry.clone(), position_ms));
         let queue = Arc::new(Mutex::new(LiveQueue {
             list: Arc::new(list),
             accepting: true,
@@ -625,7 +645,7 @@ impl GuiPlayback {
         let o = outcome.clone();
         let q = queue.clone();
         let worker = std::thread::spawn(move || {
-            let result = run_gui_queue(&c, &q, headless);
+            let result = run_gui_queue(&c, &q, headless, initial);
             q.lock().unwrap().accepting = false;
             let phase = match result {
                 Ok(()) => PlaybackPhase::Finished,
@@ -736,7 +756,12 @@ impl Drop for GuiPlayback {
     }
 }
 
-fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) -> crate::Result<()> {
+fn run_gui_queue(
+    control: &Control,
+    queue: &Mutex<LiveQueue>,
+    headless: bool,
+    mut initial: Option<(Entry, u64)>,
+) -> crate::Result<()> {
     let output = if headless {
         None
     } else {
@@ -753,6 +778,12 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
             };
             if !control.begin(1) {
                 break;
+            }
+            if let Some((saved, position)) = initial.take()
+                && saved == item.entry
+                && position > 0
+            {
+                control.seek(position);
             }
             item.entry.clone()
         };

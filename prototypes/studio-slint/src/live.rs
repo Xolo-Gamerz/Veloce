@@ -3,6 +3,7 @@
 mod live_art {
     include!("live_art.rs");
 }
+mod desktop { include!("desktop.rs"); }
 
 use crate::media::Entry;
 use crate::playlist::{Item, Playlist, Repeat};
@@ -31,7 +32,7 @@ const MAX_KNOWN: usize = 128;
 const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 
 type SearchResult = Result<Vec<Song>, String>;
-type SearchTask = (String, mpsc::Receiver<SearchResult>);
+type SearchTask = (String, bool, mpsc::Receiver<SearchResult>);
 
 #[derive(Clone)]
 struct Record {
@@ -117,6 +118,9 @@ struct State {
     list: Playlist,
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
+    resume_ms: u64,
+    last_checkpoint: Instant,
+    checkpoint_bytes: Vec<u8>,
     volume: f32,
     ui_zoom: i32,
     results: Vec<Record>,
@@ -145,6 +149,9 @@ struct State {
     artwork: live_art::Art,
     search: Option<SearchTask>,
     wanted_query: Option<String>,
+    search_expand: bool,
+    search_expanded: bool,
+    search_cache: VecDeque<(String, bool, Instant, Vec<Song>)>,
     recent_searches: Vec<String>,
     suggest_due: Option<(String, Instant)>,
     suggest_job: Option<(String, mpsc::Receiver<Result<Vec<u8>, String>>)>,
@@ -162,17 +169,18 @@ impl State {
             std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Veloce").join("library.json"))
         };
         let mut state = Self {
-            list: Playlist::from_entries(entries), playback: None, snapshot: None, volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
+            list: Playlist::from_entries(entries), playback: None, snapshot: None, resume_ms: 0, last_checkpoint: Instant::now(), checkpoint_bytes: Vec::new(), volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
             detail_status: String::new(), library_page: 0, library_filter: String::new(), sort_mode: 0, playlist_item: None, cover_job: None,
             deferred_render: false, autoplay: !fixture, autoplay_seen: Vec::new(),
             shelf_groups: Vec::new(), back_pages: Vec::new(), forward_pages: Vec::new(),
-            search: None, wanted_query: None, recent_searches: Vec::new(), suggest_due: None, suggest_job: None, search_suggestions: Vec::new(), search_status: "Search for songs, artists or albums.".into(),
+            search: None, wanted_query: None, search_expand: false, search_expanded: false, search_cache: VecDeque::new(), recent_searches: Vec::new(), suggest_due: None, suggest_job: None, search_suggestions: Vec::new(), search_status: "Search for songs, artists or albums.".into(),
             notice_until: None, seek_pending: None, library_path, fixture,
         };
         state.load_library();
+        if state.list.current.is_none() && state.list.upcoming.is_empty() { state.load_session(); }
         state
     }
 
@@ -222,6 +230,57 @@ impl State {
         Ok(())
     }
 
+    fn session_path(&self) -> Option<PathBuf> { self.library_path.as_ref().map(|p| p.with_file_name("session.json")) }
+
+    fn load_session(&mut self) {
+        let Some(path) = self.session_path() else { return };
+        let Ok(file) = std::fs::File::open(path) else { return };
+        let mut bytes = Vec::new();
+        if file.take(16*1024*1024+1).read_to_end(&mut bytes).is_err() || bytes.len() > 16*1024*1024 { return; }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return };
+        if v["version"].as_u64() != Some(1) { return; }
+        self.list.upcoming = read_items(&v["upcoming"],crate::playlist::QUEUE_LIMIT).into();
+        let current = from_json(&v["current"]);
+        if let Some(item) = &current { self.list.upcoming.retain(|i| i.entry != item.entry); }
+        self.list.restore_current(current,v["enrolled"].as_bool().unwrap_or(false));
+        self.list.repeat = match v["repeat"].as_i64() { Some(1) => Repeat::All, Some(2) => Repeat::One, _ => Repeat::Off };
+        self.list.shuffle = v["shuffle"].as_bool().unwrap_or(false);
+        self.resume_ms = if let Some(item) = &self.list.current {
+            v["position_ms"].as_u64().unwrap_or(0).min(item.duration_ms.unwrap_or(86_400_000)).min(86_400_000)
+        } else { 0 };
+        self.checkpoint_bytes = bytes;
+    }
+
+    fn position_ms(&self) -> u64 {
+        self.snapshot.as_ref().filter(|s| self.list.current.is_some()
+            && s.list.current.as_ref().map(|i| &i.entry) == self.list.current.as_ref().map(|i| &i.entry)
+            && s.decoded_ms > 0).map_or(self.resume_ms, |s| s.decoded_ms)
+    }
+
+    fn checkpoint(&mut self) -> crate::Result<()> {
+        self.last_checkpoint = Instant::now();
+        let Some(path) = self.session_path() else { return Ok(()) };
+        let mut current = self.list.current.as_ref().and_then(to_json);
+        if let Some(v) = &mut current && let Some(duration) = self.duration() { v["duration_ms"] = serde_json::json!(duration); }
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version":1,"current":current,"upcoming":self.list.upcoming.iter().filter_map(to_json).collect::<Vec<_>>(),
+            "position_ms": if current.is_some() { self.position_ms() } else { 0 },
+            "enrolled":self.list.current_enrolled(),"shuffle":self.list.shuffle,"repeat":repeat_mode(self.list.repeat)
+        }))?;
+        if bytes.len() > 16*1024*1024 { return Err("session exceeds storage bound".into()); }
+        if bytes == self.checkpoint_bytes { return Ok(()) }
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+        let temp = path.with_extension("session-tmp");
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(temp,path)?;
+        self.checkpoint_bytes = bytes;
+        Ok(())
+    }
+
     fn notice(&mut self, ui: &Studio, text: &str) {
         ui.set_notice(text.into());
         self.notice_until = Some(Instant::now() + Duration::from_secs(3));
@@ -234,10 +293,12 @@ impl State {
     }
 
     fn edit(&mut self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> bool {
+        let before = self.list.current.as_ref().map(|i| i.entry.clone());
         let mut change = Some(change);
         if let Some(playback) = &self.playback {
             if let Some(list) = playback.edit(switch, |list| change.take().unwrap()(list)) {
                 self.list = list;
+                if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; }
                 return true;
             }
             // A click racing the end of a session must not be silently lost.
@@ -246,6 +307,7 @@ impl State {
             self.snapshot = None;
         }
         if let Some(change) = change { change(&mut self.list); }
+        if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; }
         true
     }
 
@@ -254,7 +316,7 @@ impl State {
         if self.list.current.is_none() { self.list.advance(false); }
         if self.list.current.is_none() { return; }
         if let Some(item) = &self.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 10_000 { self.autoplay_seen.push(item.entry.clone()); }
-        self.playback = Some(GuiPlayback::start(self.list.clone(), self.volume, self.fixture));
+        self.playback = Some(if self.resume_ms > 0 { GuiPlayback::start_at(self.list.clone(), self.volume, self.fixture, self.resume_ms) } else { GuiPlayback::start(self.list.clone(), self.volume, self.fixture) });
         self.snapshot = None;
         self.seek_pending = None;
     }
@@ -270,6 +332,7 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
+        if matches!(command,PlaybackCommand::Next|PlaybackCommand::Previous) { self.resume_ms = 0; self.snapshot = None; }
         if let Some(playback) = &self.playback {
             playback.command(command);
             self.list = (*playback.snapshot().list).clone();
@@ -294,6 +357,12 @@ impl State {
         } else {
             self.start();
         }
+    }
+
+    fn seek_to(&mut self, target: u64) {
+        let target = self.duration().map_or(target, |d| target.min(d));
+        if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Seek(target)); self.seek_pending = Some((target,Instant::now())); }
+        else if self.list.current.is_some() { self.resume_ms = target; }
     }
 
     fn duration(&self) -> Option<u64> {
@@ -324,6 +393,14 @@ impl State {
         ui.invoke_scroll_to_top();
         self.remote_pending = None;
         self.results.clear();
+        self.search_expand = false;
+        self.search_expanded = false;
+        if let Some((_,expanded,_,songs)) = self.search_cache.iter().rev().find(|(q,_,at,_)| q == &query && at.elapsed() < Duration::from_secs(300)).cloned() {
+            self.wanted_query = None;
+            self.search_expanded = expanded;
+            self.apply_search(songs);
+            return;
+        }
         self.search_status = "Searching music...".into();
         self.wanted_query = Some(query);
         self.launch_search();
@@ -335,11 +412,13 @@ impl State {
         let (tx, rx) = mpsc::sync_channel(1);
         let fixture = self.fixture;
         let request = query.clone();
-        self.search = Some((query, rx));
+        let expand = self.search_expand;
+        self.search = Some((query, expand, rx));
         std::thread::spawn(move || {
-            let result = veloce::providers::external::collection_request("song-search", &request, fixture)
-                .and_then(|bytes| catalog::decode_collection_tracks(&bytes))
-                .map(|r| r.songs).map_err(|e| format!("Music search unavailable: {e:?}"));
+            let started = Instant::now();
+            let report = if expand { veloce::providers::external::collection_request("song-search", &request, fixture).and_then(|bytes| catalog::decode_collection_tracks(&bytes)) } else { veloce::providers::external::search_music(&request,fixture) };
+            let result = report.map(|r| r.songs).map_err(|e| format!("Music search unavailable: {e:?}"));
+            eprintln!("studio_search_ms={} expanded={expand}",started.elapsed().as_millis());
             let _ = tx.send(result);
         });
     }
@@ -928,6 +1007,7 @@ impl State {
         ui.set_collection_saved(remote.is_some_and(|r| self.saved_collections.iter().any(|x| x.id == r.id && x.album == r.album)));
         ui.set_library_page(self.library_page as i32);
         ui.set_library_pages(self.page_count(page) as i32);
+        ui.set_can_expand_search(page == 1 && !self.search_expanded && !self.results.is_empty() && self.wanted_query.is_none());
         ui.set_song_total(match page { 2 | 8 => self.list.upcoming.len(), 4 | 7 => self.library_items(page).iter().filter(|i| self.matches_filter(i)).count(), 1 => self.results.len(), 3 => self.list.history.len(), _ => 0 } as i32);
         ui.set_playlist_choices(ModelRc::new(VecModel::from(self.playlists.iter().map(|p| SharedString::from(p.name.as_str())).collect::<Vec<_>>())));
         ui.set_liked(current_item.as_ref().is_some_and(|q| self.likes.iter().any(|i| i.entry == q.entry)));
@@ -948,12 +1028,13 @@ impl State {
             Some(PlaybackPhase::Finished) => "Session ended",
             Some(PlaybackPhase::Failed(reason)) => reason,
             None if self.playback.is_some() => "Opening audio",
+            None if self.list.current.is_some() => "Ready · paused",
             None => "Ready",
         };
         ui.set_status(status.into());
         ui.set_playing(self.playback.is_some() && !matches!(phase, Some(PlaybackPhase::Paused | PlaybackPhase::Failed(_) | PlaybackPhase::Finished)));
         let total = self.duration().unwrap_or(0);
-        let ms = self.snapshot.as_ref().filter(|s| s.list.current.as_ref().map(|i| &i.entry) == self.list.current.as_ref().map(|i| &i.entry) && self.list.current.is_some()).map_or(0, |s| s.decoded_ms);
+        let ms = if self.list.current.is_some() { self.position_ms() } else { 0 };
         let mut current = ui.get_current();
         let duration = if total > 0 { clock(total) } else { "—".into() };
         if current.duration != duration {
@@ -978,6 +1059,7 @@ impl State {
             if snapshot.skipped > self.snapshot.as_ref().map_or(0,|s| s.skipped) { ui.set_notice("Track unavailable · playing next".into()); self.notice_until = Some(Instant::now()+Duration::from_secs(4)); }
             if self.list.current.as_ref().map(|i| &i.entry) != snapshot.list.current.as_ref().map(|i| &i.entry) {
                 self.seek_pending = None;
+                self.resume_ms = 0;
                 if let Some(item) = &snapshot.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 10_000 { self.autoplay_seen.push(item.entry.clone()); }
             }
             let history_changed = changed && !same_items(&self.list.history, &snapshot.list.history);
@@ -985,23 +1067,29 @@ impl State {
             if history_changed { self.save(ui); }
             let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
             let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));
+            if snapshot.decoded_ms > 0 { self.resume_ms = 0; }
             self.snapshot = Some(snapshot);
             if terminal {
                 self.playback.take(); dirty = true;
                 if finished && self.autoplay && self.list.current.is_none() && self.list.upcoming.is_empty() { self.continue_from_library(); }
             }
         }
-        let result = self.search.as_ref().and_then(|(query, rx)| match rx.try_recv() {
-            Ok(result) => Some((query.clone(), result)),
-            Err(mpsc::TryRecvError::Disconnected) => Some((query.clone(), Err("Search worker stopped".into()))),
+        let result = self.search.as_ref().and_then(|(query, expand, rx)| match rx.try_recv() {
+            Ok(result) => Some((query.clone(), *expand, result)),
+            Err(mpsc::TryRecvError::Disconnected) => Some((query.clone(), *expand, Err("Search worker stopped".into()))),
             Err(mpsc::TryRecvError::Empty) => None,
         });
-        if let Some((query, result)) = result {
+        if let Some((query, expand, result)) = result {
             self.search = None;
-            if self.wanted_query.as_ref() == Some(&query) {
+            if let Ok(tracks) = &result {
+                self.search_cache.retain(|(q,_,_,_)| q != &query);
+                self.search_cache.push_back((query.clone(),expand,Instant::now(),tracks.clone()));
+                while self.search_cache.len() > 8 { self.search_cache.pop_front(); }
+            }
+            if self.wanted_query.as_ref() == Some(&query) && self.search_expand == expand {
                 self.wanted_query = None;
                 if ui.get_page() == 1 {
-                    match result { Ok(tracks) => self.apply_search(tracks), Err(e) => self.search_status = e }
+                    match result { Ok(tracks) => { self.search_expanded = expand; self.apply_search(tracks); }, Err(e) => self.search_status = e }
                 }
                 dirty = true;
             }
@@ -1013,6 +1101,7 @@ impl State {
         if !self.fixture { dirty |= self.artwork.poll(); }
         if dirty || self.deferred_render { self.render(ui); }
         if ui.get_reordering() || (!dirty && !self.deferred_render) { self.transport(ui); }
+        if self.last_checkpoint.elapsed() >= Duration::from_secs(10) && self.checkpoint().is_err() { self.notice(ui,"Could not save playback session"); }
         if self.notice_until.is_some_and(|t| Instant::now() >= t) {
             self.notice_until = None;
             ui.set_notice("".into());
@@ -1072,6 +1161,12 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_play_liked, |s,w,shuffle| { let items = s.library_view(4); s.play_items(&w,items,shuffle); });
     action!(on_shuffle_collection, |s,w| { let items = s.library_view(7); s.play_items(&w,items,true); });
     action!(on_cycle_zoom, |s,w| { s.ui_zoom = match s.ui_zoom { 100 => 110, 110 => 120, 120 => 130, 130 => 140, _ => 100 }; w.set_ui_zoom(s.ui_zoom); s.save(&w); });
+    action!(on_expand_search, |s,w| {
+        let query = w.get_query().trim().to_owned();
+        if w.get_page() == 1 && !query.is_empty() && !s.search_expanded && s.wanted_query.is_none() {
+            s.search_expand = true; s.wanted_query = Some(query); s.search_status = "Loading more songs…".into(); s.launch_search();
+        }
+    });
     action!(on_search_kind, |s,w,kind| {
         s.dismiss_search(&w);
         s.wanted_query = None;
@@ -1221,10 +1316,9 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         ui.on_seek(move |fraction| {
             if let Some(w) = weak.upgrade() {
                 let mut s = state.borrow_mut();
-                if let Some(total) = s.duration() && let Some(playback) = &s.playback {
+                if let Some(total) = s.duration() {
                     let target = (fraction.clamp(0.0, 1.0) as f64 * total as f64) as u64;
-                    playback.command(PlaybackCommand::Seek(target));
-                    s.seek_pending = Some((target, Instant::now()));
+                    s.seek_to(target);
                     w.set_elapsed(clock(target));
                 }
             }
@@ -1257,12 +1351,24 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     let (ui, state) = setup(entries, false)?;
     let weak = ui.as_weak();
     let save_on_exit = state.clone();
+    ui.show()?;
+    let mut media = None;
+    let mut attempts = 0;
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(125), move || {
-        if let Some(ui) = weak.upgrade() { state.borrow_mut().poll(&ui); }
+        if let Some(ui) = weak.upgrade() {
+            let mut s = state.borrow_mut();
+            s.poll(&ui);
+            if media.is_none() && attempts < 12 { attempts += 1; media = desktop::Desktop::new(&ui); }
+            if let Some(media) = &mut media { media.poll(&ui,&mut s); }
+        }
     });
     ui.run()?;
-    save_on_exit.borrow().save_library()?;
+    timer.stop();
+    let mut s = save_on_exit.borrow_mut();
+    if let Some(p) = &s.playback { let snapshot = p.snapshot(); s.list = (*snapshot.list).clone(); s.snapshot = Some(snapshot); }
+    s.checkpoint()?;
+    s.save_library()?;
     Ok(())
 }
 

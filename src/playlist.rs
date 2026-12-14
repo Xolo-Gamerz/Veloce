@@ -105,6 +105,15 @@ impl Playlist {
         list
     }
 
+    #[cfg(studio_frontend)]
+    pub fn restore_current(&mut self, item: Option<Item>, enrolled: bool) {
+        self.current = item;
+        self.enrolled = enrolled && self.current.is_some();
+    }
+
+    #[cfg(studio_frontend)]
+    pub fn current_enrolled(&self) -> bool { self.enrolled }
+
     pub fn contains(&self, entry: &Entry) -> bool {
         self.current.as_ref().is_some_and(|i| &i.entry == entry)
             || self.upcoming.iter().any(|i| &i.entry == entry)

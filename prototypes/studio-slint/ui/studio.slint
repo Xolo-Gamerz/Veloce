@@ -221,6 +221,7 @@ export component Studio inherits Window {
     in property <[Collection]> shortcuts;
     in property <[Collection]> shelf;
     in property <int> queue-count: 0;
+    in property <bool> can-expand-search: false;
     in property <int> song-total: 0;
     in property <bool> autoplay: false;
     in-out property <bool> reordering: false;
@@ -289,6 +290,7 @@ export component Studio inherits Window {
     callback open-source(string, bool);
     callback save-to-playlist();
     callback search-kind(int);
+    callback expand-search();
     callback like-track(int);
     callback choose-playlist(int);
     callback add-to-playlist(int);
@@ -486,6 +488,7 @@ export component Studio inherits Window {
                 Kicker { x: (12px * Theme.ui-scale); y: (6px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "TOP SONG RESULT"; color: Theme.accent; }
                 RewindCard { x: (8px * Theme.ui-scale); y: (24px * Theme.ui-scale); width: parent.width - (16px * Theme.ui-scale); song: root.top-result; clicked => { root.select-track(root.top-result.id); } }
             }
+            if root.live && root.page == 1 && root.can-expand-search: Nav { x: 0px; y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (160px * Theme.ui-scale); height: (34px * Theme.ui-scale); label: "More results"; glyph: @image-url("assets/down.svg"); clicked => { root.expand-search(); } }
             if root.live && (root.page == 1 || root.page == 2 || root.page == 7 || root.page == 8) && root.library-pages > 1: Rectangle { x: parent.width - (192px * Theme.ui-scale); y: root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(4px * Theme.ui-scale); width: (192px * Theme.ui-scale); height: (34px * Theme.ui-scale); background: Theme.bg;
                 Label { x: 0px; y: 0px; width: (112px * Theme.ui-scale); height: parent.height; text: "Page \{root.library-page+1} / \{root.library-pages}"; color: Theme.muted; }
                 IconButton { x: (116px * Theme.ui-scale); y: 0px; glyph: @image-url("assets/prev.svg"); clicked => { root.library-step(-1); } }
@@ -506,7 +509,7 @@ export component Studio inherits Window {
                 TextInput { x: (36px * Theme.ui-scale); y: 0px; width: parent.width - (188px * Theme.ui-scale); height: parent.height; single-line: true; vertical-alignment: center; color: Theme.text; text <=> root.library-filter; edited => { root.filter-library(self.text); } }
                 Nav { x: parent.width - (142px * Theme.ui-scale); y: (2px * Theme.ui-scale); width: (139px * Theme.ui-scale); height: (35px * Theme.ui-scale); glyph: @image-url("assets/queue.svg"); label: root.sort-mode == 0 ? "Manual order" : root.sort-mode == 1 ? "Title A–Z" : root.sort-mode == 2 ? "Artist A–Z" : "Duration"; clicked => { root.cycle-sort(); } }
             }
-            if root.live && (root.page == 4 || root.page == 7) && root.sort-mode == 0 && root.library-filter == "" && !root.artist-detail: Kicker { x: 0px; y: root.song-y - (37px * Theme.ui-scale); width: (310px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: root.remote-detail ? "DRAG A TRACK TO CREATE AN EDITABLE MIX" : "DRAG THE GRIP TO REORDER"; color: Theme.dim; }
+            if root.live && (root.page == 4 || root.page == 7) && root.sort-mode == 0 && root.library-filter == "" && !root.artist-detail: Kicker { x: 0px; y: root.song-y - (26px * Theme.ui-scale); width: (310px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: root.remote-detail ? "DRAG A TRACK TO CREATE AN EDITABLE MIX" : "DRAG THE GRIP TO REORDER"; color: Theme.dim; }
             if root.live && root.page == 7 && root.playlist-detail: Nav { x: (160px * Theme.ui-scale); y: (251px * Theme.ui-scale); width: (150px * Theme.ui-scale); glyph: @image-url("assets/disc.svg"); label: "Change cover"; clicked => { root.cover-path = ""; root.cover-dialog = true; } }
             if root.live && root.page == 7 && root.playlist-detail: Nav { x: 0px; y: (251px * Theme.ui-scale); width: (152px * Theme.ui-scale); label: "Edit details"; glyph: @image-url("assets/edit.svg"); clicked => { root.detail-name = root.heading; root.playlist-description = root.detail-description; root.playlist-form = 2; } }
             if root.live && root.page == 7 && root.playlist-detail: IconButton { x: (306px * Theme.ui-scale); y: (208px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.confirm-delete = true; } }
