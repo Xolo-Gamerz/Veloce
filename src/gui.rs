@@ -299,7 +299,7 @@ impl Desktop {
     fn add(&mut self, item: Queued) {
         let mut added = false;
         if self.edit_list(false, |list| {
-            added = list.add(item);
+            added = list.upcoming.len() < crate::playlist::LIMIT && list.add(item);
             added
         }) {
             self.notice = if added {
@@ -346,7 +346,7 @@ impl Desktop {
     fn command(&mut self, command: PlaybackCommand) {
         if let Some(playback) = &self.playback {
             playback.command(command);
-            self.list = playback.snapshot().list;
+            self.list = (*playback.snapshot().list).clone();
         } else if command == PlaybackCommand::Previous && self.list.previous() {
             self.play();
         }
@@ -381,7 +381,15 @@ impl Desktop {
     fn poll(&mut self, ctx: &egui::Context) {
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
-            self.list = snapshot.list.clone();
+            if snapshot.skipped > 0
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|old| snapshot.skipped > old.skipped)
+            {
+                self.notice = "Unavailable track skipped".to_owned();
+            }
+            self.list = (*snapshot.list).clone();
             let terminal = matches!(
                 snapshot.phase,
                 PlaybackPhase::Finished | PlaybackPhase::Failed(_)
@@ -1179,7 +1187,7 @@ impl Desktop {
         }
         if shuffle {
             self.edit_list(false, |list| {
-                list.shuffle = !list.shuffle;
+                list.set_shuffle(!list.shuffle);
                 true
             });
         }

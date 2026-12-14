@@ -1,0 +1,138 @@
+name: Studio native prototype
+
+on:
+  pull_request:
+    paths:
+      - 'prototypes/studio-slint/**'
+      - 'src/playlist.rs'
+      - 'src/session.rs'
+      - 'src/media.rs'
+      - 'src/gui.rs'
+      - 'src/providers/catalog.rs'
+      - 'src/providers/external.rs'
+      - 'src/main.rs'
+      - '.github/workflows/studio-prototype.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-preview-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  preview:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      SLINT_BACKEND: winit-software
+      SLINT_STYLE: fluent-dark
+      SLINT_SCALE_FACTOR: '1'
+      CARGO_INCREMENTAL: '0'
+    defaults:
+      run:
+        working-directory: prototypes/studio-slint
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototypes/studio-slint -> target
+          shared-key: studio-slint-preview-v1
+          cache-on-failure: true
+      - name: Compile native preview
+        run: cargo build --release --bin veloce-studio-preview
+      - name: Verify native preview actions
+        run: ./target/release/veloce-studio-preview.exe --self-test
+      - name: Capture native screenshots
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force snapshots | Out-Null
+          foreach ($spec in @(@("home",0,1240,780),@("search",1,1240,780),@("albums",5,1240,780),@("playlists",6,1240,780),@("narrow",0,820,600))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($spec in @(@("empty-home",0),@("empty-playlists",6))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] 1240 780 empty-live
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($spec in @(@("detail",7,1240,780,"detail-live"),@("focus",11,1240,780,"liked-live"),@("wide",0,1920,900,"normal"),@("liked",4,1240,780,"liked-live"))) {
+            & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3] $spec[4]
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/zoom.ppm" 0 1600 900 zoom-live
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pillow
+          python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
+          python verify_snapshots.py
+      - name: Verify visible Windows minimize and restore
+        run: python verify_restore.py
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: studio-native-preview
+          path: |
+            prototypes/studio-slint/target/release/veloce-studio-preview.exe
+            prototypes/studio-slint/snapshots/*.png
+            prototypes/studio-slint/Cargo.lock
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: studio-failed-render-diagnostics
+          path: prototypes/studio-slint/snapshots/
+          if-no-files-found: ignore
+
+  live:
+    name: Real Studio player (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      SLINT_BACKEND: winit-software
+      SLINT_SCALE_FACTOR: '1'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: prototypes/studio-slint -> target
+          shared-key: studio-live-v1
+          cache-on-failure: true
+      - name: Build live player using existing native audio core
+        working-directory: prototypes/studio-slint
+        run: cargo build --release --bin veloce --features live,catalog
+      - name: Test real catalog worker, native callbacks, local audio and queue
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
+          python -c "import wave,math,struct; w=wave.open('studio-fixture.wav','wb'); w.setparams((1,2,44100,0,'NONE','not compressed')); w.writeframes(b''.join(struct.pack('<h',int(8000*math.sin(2*math.pi*440*i/44100))) for i in range(44100*3))); w.close()"
+          & $exe songs-search-fixture fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe studio-smoke studio-fixture.wav
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $exe veloce-studio.exe
+          exit 0
+      - name: Test production playlist row drag and persistent order
+        working-directory: prototypes/studio-slint
+        run: python verify_live_drag.py
+      - name: Check physical-output track transition if endpoint exists
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path prototypes/studio-slint/target/release/veloce.exe
+          & $exe device-smoke
+          if ($LASTEXITCODE -eq 0) {
+            & $exe studio-transition-device studio-fixture.wav
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else { Write-Warning 'No usable hardware output endpoint; physical playback remains unverified.' }
+          exit 0
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: veloce-studio.exe
+          path: veloce-studio.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: studio-live-lockfile
+          path: prototypes/studio-slint/Cargo.lock
+          if-no-files-found: error

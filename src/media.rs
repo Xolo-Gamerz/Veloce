@@ -9,7 +9,7 @@ use std::sync::{
 use veloce::providers::external::{PipeAudio, PipeAudioReader, RecoveringAudio, YtDlpCliResolver};
 use veloce::transport::{Cancellation, ResumableReader};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Entry {
     File(OsString),
     Http(String),

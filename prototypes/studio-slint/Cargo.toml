@@ -1,0 +1,48 @@
+[package]
+name = "veloce-studio-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06"] }
+
+# The live binary shares the original application entry point and modules.
+# The standalone fixture preview continues to build without these dependencies.
+[features]
+default = ["lean-provider"]
+lean-provider = ["veloce?/lean-provider"]
+catalog = ["veloce?/catalog"]
+live = ["dep:veloce", "dep:reqwest", "dep:rodio", "dep:windows-sys", "dep:symphonia", "dep:sha2", "dep:image", "dep:eframe", "dep:serde_json", "dep:tokio", "dep:souvlaki", "dep:raw-window-handle"]
+
+[dependencies.veloce]
+path = "../.."
+default-features = false
+optional = true
+
+[target.'cfg(windows)'.dependencies]
+souvlaki = { version = "=0.8.3", default-features = false, optional = true }
+raw-window-handle = { version = "=0.6.2", optional = true }
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "native-tls"], optional = true }
+rodio = { version = "=0.21.1", default-features = false, features = ["wav", "symphonia-aac", "symphonia-isomp4", "playback"], optional = true }
+windows-sys = { version = "=0.61.2", features = ["Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_JobObjects","Win32_Security"], optional = true }
+symphonia = { version = "=0.5.5", default-features = false, features = ["aac", "isomp4"], optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
+eframe = { version = "=0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"], optional = true }
+serde_json = { version = "=1.0.157", optional = true }
+tokio = { version = "=1.54.1", features = ["rt", "time"], optional = true }
+
+[[bin]]
+name = "veloce"
+path = "../../src/main.rs"
+required-features = ["live"]
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.release]
+opt-level = 2
+lto = false
+debug = 0
+strip = true

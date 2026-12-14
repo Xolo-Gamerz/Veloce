@@ -1,0 +1,7 @@
+# Library and search upgrade
+- Playback worker skips a broken middle track rather than abandoning the whole queue; three consecutive failures stop the session. Commands racing an ended worker are applied to a fresh session. Queue snapshots are shared and copy-on-write.
+- Manual order can be changed by dragging the grip or track row. Public playlists/albums are copied to a local editable mix; original remote data is not edited. Sorted/filtered views do not change saved manual order.
+- 10,000 track metadata entries per local playlist/queue, 256 playlists, 1,024 remote collections, 64 MiB JSON safety bound. Grid/shortcut summaries do not clone complete playlists. Remote continuation is bounded by worker time and metadata limits; a slow service can return only a prefix.
+- JPEG playlist covers are resized to 256px in a bounded worker and saved by content hash under the managed library covers folder; original paths are not persisted.
+- Search: 120 song results with pages, first song promoted, artist search and top-track pages, exact album lookup from the song menu, debounced remote suggestions and locally persisted recent searches. Suggestions do not share the explicit search worker gate.
+- Tests: native production drag writes actual persistent order; Play All with an invalid middle local source still advances through the next valid track. Physical Windows output is tested only if a usable endpoint is available. Live online catalog and resolver behavior are not guaranteed by offline fixtures.

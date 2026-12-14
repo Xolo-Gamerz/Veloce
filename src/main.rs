@@ -1,5 +1,9 @@
 #[cfg(windows)]
 mod gui;
+#[cfg(all(windows, studio_frontend))]
+mod studio {
+    include!("../prototypes/studio-slint/src/live.rs");
+}
 #[cfg(windows)]
 mod media;
 #[cfg(windows)]
@@ -42,12 +46,38 @@ fn run() -> Result<()> {
         if entries.len() > 32 {
             return Err("GUI supports at most 32 queued sources".into());
         }
+        #[cfg(studio_frontend)]
+        return studio::run(entries);
+        #[cfg(not(studio_frontend))]
         return gui::run(entries, false);
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("indexed-seek-smoke")) {
         let path = args.next().ok_or("missing fragmented audio fixture")?;
         return session::indexed_seek_smoke(&path);
+    }
+    #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-drag-probe")) {
+        let path = args.next().ok_or("missing probe library path")?;
+        return studio::drag_probe(path);
+    }
+    #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-transition-device")) {
+        let path = args.next().ok_or("missing local audio fixture")?;
+        return studio::transition_smoke(path, false);
+    }
+    #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-smoke")) {
+        let path = args.next().ok_or("missing local audio fixture")?;
+        return studio::smoke(path);
+    }
+    #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("gui-legacy")) {
+        let entries = args
+            .take(32)
+            .map(media::Entry::parse)
+            .collect::<Result<Vec<_>>>()?;
+        return gui::run(entries, false);
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-smoke")) {
@@ -106,6 +136,72 @@ fn run() -> Result<()> {
                 return Err(format!("resumable media read failed ({kind})").into());
             }
             result?;
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if let Some(worker @ ("collection-worker" | "collection-worker-fixture")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        use veloce::providers::catalog;
+        let mode = args.next().ok_or("missing collection mode")?;
+        let value = args.next().ok_or("missing collection value")?;
+        let value = value.to_str().ok_or("invalid collection value")?;
+        if args.next().is_some() {
+            return Err("expected exactly one collection value".into());
+        }
+        let fixture = worker == "collection-worker-fixture";
+        match mode.to_str() {
+            Some("albums" | "playlists") => {
+                let album = mode == "albums";
+                let result = if fixture {
+                    Ok(catalog::collection_fixture(album))
+                } else {
+                    catalog::search_collections(value, album)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("artists") => {
+                let result = if fixture {
+                    Ok(catalog::artist_fixture())
+                } else {
+                    catalog::search_artists(value)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("song-album") => {
+                let result = if fixture {
+                    Ok(catalog::collection_fixture(true))
+                } else {
+                    catalog::song_album(value)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("suggestions") => {
+                let result = if fixture {
+                    Ok(vec![format!("{value} music")])
+                } else {
+                    catalog::suggestions(value)
+                };
+                println!("{}", catalog::encode_suggestions(result));
+            }
+            Some("song-search") => {
+                let result = if fixture {
+                    catalog::fixture()
+                } else {
+                    catalog::search_more(value)
+                };
+                println!("{}", catalog::encode_collection_tracks(result));
+            }
+            Some("album-tracks" | "playlist-tracks" | "artist-tracks") => {
+                let result = if fixture {
+                    catalog::fixture()
+                } else {
+                    catalog::collection_tracks(value, mode == "album-tracks")
+                };
+                println!("{}", catalog::encode_collection_tracks(result));
+            }
+            _ => return Err("invalid collection mode".into()),
         }
         return Ok(());
     }
