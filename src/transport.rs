@@ -70,6 +70,7 @@ pub struct ResumableReader {
     pub failure: Arc<OnceLock<io::ErrorKind>>,
     identity: Option<(u64, reqwest::header::HeaderValue)>,
     offset: u64,
+    block_start: u64,
     pending: io::Cursor<Vec<u8>>,
     metrics: Metrics,
 }
@@ -118,7 +119,7 @@ impl ResumableReader {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(REQUEST_TIMEOUT)
-            .user_agent("Veloce/0.1");
+            .user_agent("Sondle/0.1");
         if local {
             builder = builder.no_proxy();
         }
@@ -136,6 +137,7 @@ impl ResumableReader {
             failure: Arc::default(),
             identity: None,
             offset: 0,
+            block_start: 0,
             pending: io::Cursor::new(Vec::new()),
             metrics: Metrics::default(),
         };
@@ -166,6 +168,7 @@ impl ResumableReader {
             )));
             match result {
                 Ok(()) => {
+                    self.block_start = self.offset;
                     self.pending.set_position(0);
                     return Ok(());
                 }
@@ -263,6 +266,9 @@ async fn fetch_block(
     } else {
         *identity = Some((total, tag.clone()));
     }
+    // A fragmented first response should never grow the buffer past one block.
+    // The validated span above bounds expected by BLOCK.
+    bytes.reserve_exact(expected as usize);
     while let Some(chunk) = match response.chunk().await {
         Ok(chunk) => chunk,
         Err(_) => {
@@ -323,11 +329,12 @@ impl Seek for ResumableReader {
             SeekFrom::End(delta) => length.checked_add_signed(delta),
         }
         .ok_or_else(|| protocol("invalid seek offset"))?;
-        if next != self.offset {
-            self.pending.get_mut().clear();
-            self.pending.set_position(0);
-            self.offset = next;
-        }
+        // Keep the verified block across length probes and short seeks. A miss
+        // parks the cursor at the end, deferring a new request until a read.
+        let len = self.pending.get_ref().len() as u64;
+        let relative = next.checked_sub(self.block_start).unwrap_or(len);
+        self.pending.set_position(relative.min(len));
+        self.offset = next;
         Ok(self.offset)
     }
 }
@@ -339,6 +346,47 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
     use std::time::Instant;
+
+    #[test]
+    fn length_probe_and_short_seeks_reuse_verified_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\n\
+                      Content-Length: 5\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nabcde",
+                )
+                .unwrap();
+        });
+        let mut reader = ResumableReader::open(&url, Cancellation::default()).unwrap();
+        server.join().unwrap();
+
+        let mut buf = [0; 3];
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"abc");
+        assert_eq!(reader.seek(SeekFrom::End(0)).unwrap(), 5);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        reader.seek(SeekFrom::End(-3)).unwrap();
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"cde");
+        reader.rewind().unwrap();
+        reader.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"abc");
+        assert_eq!(reader.metrics().requests, 1);
+        assert_eq!(reader.metrics().verified_blocks, 1);
+    }
 
     #[test]
     fn cancellation_interrupts_inflight_http() {
