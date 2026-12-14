@@ -17,6 +17,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'prototypes/studio-slint/**'
+      - 'packaging/**'
       - '.github/workflows/studio-prototype.yml'
       - '.github/workflows/windows.yml'
   push:
@@ -213,9 +214,30 @@ jobs:
           if ($output -notcontains 'first_pcm_before_pipe_eof=true') { throw 'Incremental delivery unverified' }
           'Authorized live native decode: PASS (audibility unverified)' | Out-File -Append -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
+  package:
+    name: Windows installer and dependency smoke
+    needs: studio
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: veloce.exe
+      - shell: pwsh
+        run: ./packaging/build.ps1
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: VeloceSetup.exe
+          path: packaging/dist/VeloceSetup.exe
+          archive: false
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, lint, integration, studio]
+    needs: [windows, lint, integration, studio, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -224,8 +246,11 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: veloce.exe
-      - name: Publish executable
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: VeloceSetup.exe
+      - name: Publish executable and installer
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" veloce.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+        run: gh release create "$GITHUB_REF_NAME" veloce.exe VeloceSetup.exe --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

@@ -195,6 +195,7 @@ component RewindCard inherits Rectangle {
 component Kicker inherits Label { font-size: (10px * Theme.ui-scale); font-weight: 650; color: Theme.dim; }
 export component Studio inherits Window {
     title: root.live ? "Veloce" : "Veloce — native Studio preview";
+    icon: @image-url("assets/veloce.svg");
     preferred-width: (1240px * Theme.ui-scale); preferred-height: (780px * Theme.ui-scale);
     min-width: (760px * Theme.ui-scale); min-height: (540px * Theme.ui-scale);
     background: Theme.bg; default-font-family: "Segoe UI"; default-font-size: (14px * Theme.ui-scale);
@@ -273,6 +274,13 @@ export component Studio inherits Window {
     callback navigate(int);
     callback search(string);
     callback cycle-zoom();
+    callback check-update();
+    callback download-update();
+    callback launch-update();
+    in-out property <bool> update-dialog: false;
+    in property <string> update-status: "Check for a new stable release.";
+    in property <int> update-stage: 0;
+    in property <string> app-version: "0.1.0";
     callback query-edited(string);
     callback clear-search-history();
     callback open-track-album(int);
@@ -324,12 +332,13 @@ export component Studio inherits Window {
     // All keyboard shortcuts stay inside this native window. Text editing
     // retains its normal Space, arrow, clipboard and selection behavior.
     forward-focus: keyboard;
-    property <bool> modal-open: playlist-form > 0 || cover-dialog || playlist-picker || confirm-delete || confirm-clear || song-menu;
+    property <bool> modal-open: update-dialog || playlist-form > 0 || cover-dialog || playlist-picker || confirm-delete || confirm-clear || song-menu;
     property <float> volume-before-mute: 0.72;
     public function dismiss-search() { root.suggestions-open = false; keyboard.focus(); }
     public function focus-player() { keyboard.focus(); }
     public function close-popup() {
-        if root.cover-dialog { root.cover-dialog = false; }
+        if root.update-dialog { root.update-dialog = false; }
+        else if root.cover-dialog { root.cover-dialog = false; }
         else if root.playlist-form > 0 { root.playlist-form = 0; }
         else if root.playlist-picker { root.playlist-picker = false; }
         else if root.confirm-delete { root.confirm-delete = false; }
@@ -402,8 +411,8 @@ export component Studio inherits Window {
     // Native SIDECAR shell: explicit positions prevent Slint's implicit centering.
     Rectangle { x: 0px; y: 0px; width: parent.width; height: (58px * Theme.ui-scale); background: Theme.rail;
         Rectangle { x: 0px; y: (57px * Theme.ui-scale); width: parent.width; height: (1px * Theme.ui-scale); background: Theme.line; }
-        Rectangle { x: (17px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: Theme.accent;
-            Image { x: (5px * Theme.ui-scale); y: (5px * Theme.ui-scale); width: (20px * Theme.ui-scale); height: (20px * Theme.ui-scale); source: @image-url("assets/wave.svg"); colorize: Theme.on-accent; }
+        Rectangle { x: (17px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: (30px * Theme.ui-scale); height: (30px * Theme.ui-scale); border-radius: (10px * Theme.ui-scale); background: root.live ? transparent : Theme.accent;
+            Image { x: root.live ? 0px : (5px * Theme.ui-scale); y: root.live ? 0px : (5px * Theme.ui-scale); width: root.live ? parent.width : (20px * Theme.ui-scale); height: root.live ? parent.height : (20px * Theme.ui-scale); source: root.live ? @image-url("assets/veloce.svg") : @image-url("assets/wave.svg"); colorize: root.live ? transparent : Theme.on-accent; }
             TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.dismiss-search(); root.navigate(0); } }
         }
         Label { x: (57px * Theme.ui-scale); y: 0px; width: (122px * Theme.ui-scale); height: (36px * Theme.ui-scale); text: "veloce."; font-size: (23px * Theme.ui-scale); font-weight: 700; visible: !root.compact; }
@@ -427,8 +436,8 @@ export component Studio inherits Window {
     }
     Rectangle { x: 0px; y: (58px * Theme.ui-scale); width: root.rail-w; height: root.body-h; background: Theme.rail;
         Rectangle { x: parent.width - (1px * Theme.ui-scale); y: 0px; width: (1px * Theme.ui-scale); height: parent.height; background: Theme.line; }
-        Flickable { x: 0px; y: 0px; width: parent.width; height: parent.height; viewport-width: self.width; viewport-height: max(self.height,root.session-y+(195px * Theme.ui-scale));
-            Rectangle { x: 0px; y: 0px; width: root.rail-w; height: max(root.body-h,root.session-y+(195px * Theme.ui-scale)); background: transparent;
+        Flickable { x: 0px; y: 0px; width: parent.width; height: parent.height; viewport-width: self.width; viewport-height: max(self.height,root.session-y+((root.live ? 238px : 195px) * Theme.ui-scale));
+            Rectangle { x: 0px; y: 0px; width: root.rail-w; height: max(root.body-h,root.session-y+((root.live ? 238px : 195px) * Theme.ui-scale)); background: transparent;
                 Kicker { x: (21px * Theme.ui-scale); y: (13px * Theme.ui-scale); width: parent.width - (36px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "01 / L I S T E N"; font-size: (9px * Theme.ui-scale); visible: !root.compact; }
                 for n[i] in [{label:"Listening room",glyph:@image-url("assets/home.svg"),page:0},{label:"Explore",glyph:@image-url("assets/search.svg"),page:1},{label:"Focus mode",glyph:@image-url("assets/expand.svg"),page:11}]: Nav {
                     x: (10px * Theme.ui-scale); y: (32px * Theme.ui-scale)+i*(40px * Theme.ui-scale); width: parent.width - (20px * Theme.ui-scale); label: n.label; glyph: n.glyph; compact: root.compact; active: root.page == n.page || (n.page == 1 && root.search-page); clicked => { root.dismiss-search(); root.navigate(n.page); }
@@ -450,6 +459,7 @@ export component Studio inherits Window {
                 for n[i] in [{label:"On deck",glyph:@image-url("assets/queue.svg"),page:2},{label:"History",glyph:@image-url("assets/history.svg"),page:3},{label:"Open audio",glyph:@image-url("assets/folder.svg"),page:8}]: Nav {
                     x: (10px * Theme.ui-scale); y: root.session-y+(19px * Theme.ui-scale)+i*(40px * Theme.ui-scale); width: parent.width - (20px * Theme.ui-scale); label: n.label; glyph: n.glyph; compact: root.compact; active: root.page == n.page; clicked => { root.dismiss-search(); root.navigate(n.page); }
                 }
+                if root.live: Nav { x: (10px * Theme.ui-scale); y: root.session-y+(190px * Theme.ui-scale); width: parent.width - (20px * Theme.ui-scale); label: "Updates"; glyph: @image-url("assets/down.svg"); compact: root.compact; clicked => { root.dismiss-search(); root.update-dialog = true; } }
                 if !root.compact: Kicker { x: (21px * Theme.ui-scale); y: root.session-y+(151px * Theme.ui-scale); width: parent.width - (36px * Theme.ui-scale); height: (17px * Theme.ui-scale); text: "●  SIGNAL / SIDECAR"; font-size: (9px * Theme.ui-scale); }
                 if !root.compact: Label { x: (21px * Theme.ui-scale); y: root.session-y+(168px * Theme.ui-scale); width: parent.width - (36px * Theme.ui-scale); height: (16px * Theme.ui-scale); text: root.live ? "Native Rust player" : "Offline design preview"; font-size: (10px * Theme.ui-scale); color: Theme.dim; }
             }
@@ -694,6 +704,21 @@ export component Studio inherits Window {
             Label { x: (20px * Theme.ui-scale); y: (56px * Theme.ui-scale); width: (320px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: "The current song will keep playing."; color: Theme.muted; }
             Nav { x: (20px * Theme.ui-scale); y: (101px * Theme.ui-scale); width: (130px * Theme.ui-scale); label: "Cancel"; glyph: @image-url("assets/close.svg"); clicked => { root.confirm-clear = false; } }
             Primary { x: (180px * Theme.ui-scale); y: (100px * Theme.ui-scale); width: (150px * Theme.ui-scale); glyph: @image-url("assets/trash.svg"); label: "Clear queue"; clicked => { root.confirm-clear = false; root.clear-queue(); } }
+        }
+    }
+    if root.update-dialog: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
+        TouchArea { width: parent.width; height: parent.height; clicked => { root.update-dialog = false; } }
+        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            width: (420px * Theme.ui-scale); height: (244px * Theme.ui-scale); border-radius: (16px * Theme.ui-scale); background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            TouchArea { width: parent.width; height: parent.height; }
+            Label { x: (20px * Theme.ui-scale); y: (16px * Theme.ui-scale); width: (340px * Theme.ui-scale); height: (36px * Theme.ui-scale); text: "Veloce updates"; font-size: (24px * Theme.ui-scale); font-weight: 700; }
+            IconButton { x: parent.width - (48px * Theme.ui-scale); y: (16px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.update-dialog = false; } }
+            Kicker { x: (20px * Theme.ui-scale); y: (56px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: "INSTALLED / " + root.app-version; }
+            Text { x: (20px * Theme.ui-scale); y: (87px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: (79px * Theme.ui-scale); text: root.update-status; font-size: (13px * Theme.ui-scale); color: Theme.muted; wrap: word-wrap; }
+            if root.update-stage == 0: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Check for updates"; glyph: @image-url("assets/down.svg"); clicked => { root.check-update(); } }
+            if root.update-stage == 2: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Download update"; glyph: @image-url("assets/down.svg"); clicked => { root.download-update(); } }
+            if root.update-stage == 4: Primary { x: (20px * Theme.ui-scale); y: (181px * Theme.ui-scale); width: (190px * Theme.ui-scale); label: "Run installer"; glyph: @image-url("assets/check.svg"); clicked => { root.launch-update(); } }
         }
     }
     if root.cover-dialog: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;

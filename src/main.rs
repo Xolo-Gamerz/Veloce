@@ -37,6 +37,18 @@ fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let usage = "Veloce 0.1.0\nUsage: veloce gui [file|authorized-https-url|yt:authorized-id ...]\n       veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-external-search <query>\n       veloce songs-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
     let command = args.next();
+    #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("desktop-console-probe")) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        }
+        let path = args.next().ok_or("missing console probe path")?;
+        // SAFETY: GetConsoleWindow has no arguments and returns a nullable handle.
+        let attached = !unsafe { GetConsoleWindow() }.is_null();
+        std::fs::write(path, if attached { "attached" } else { "none" })?;
+        return Ok(());
+    }
     #[cfg(all(windows, any(studio_frontend, feature = "legacy-gui")))]
     if command.is_none() || command.as_deref() == Some(OsStr::new("gui")) {
         let entries = args
@@ -449,7 +461,10 @@ fn run() -> Result<()> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("veloce {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "veloce {}",
+                option_env!("VELOCE_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+            );
             return Ok(());
         }
         Some("device-smoke") => {

@@ -4,6 +4,7 @@ mod live_art {
     include!("live_art.rs");
 }
 mod desktop { include!("desktop.rs"); }
+mod updater { include!("updater.rs"); }
 
 use crate::media::Entry;
 use crate::playlist::{Item, Playlist, Repeat};
@@ -400,7 +401,11 @@ impl State {
         self.results.clear();
         self.search_expand = false;
         self.search_expanded = false;
-        if let Some((_,expanded,_,songs)) = self.search_cache.iter().rev().find(|(q,_,at,_)| q == &query && at.elapsed() < Duration::from_secs(300)).cloned() {
+        if let Some(index) = self.search_cache.iter().rposition(|(q,_,at,_)| q == &query && at.elapsed() < Duration::from_secs(300)) {
+            let entry = self.search_cache.remove(index).unwrap();
+            let expanded = entry.1;
+            let songs = entry.3.clone();
+            self.search_cache.push_back(entry);
             self.wanted_query = None;
             self.search_expanded = expanded;
             self.apply_search(songs);
@@ -490,8 +495,10 @@ impl State {
         let fixture = self.fixture;
         let request = (mode.clone(), value.clone());
         self.remote_job = Some((mode, value, rx));
-        if let Some((_,_,_,bytes)) = self.remote_cache.iter().rev().find(|(m,v,at,_)| m == &request.0 && v == &request.1 && at.elapsed() < Duration::from_secs(300)) {
-            let _ = tx.send(Ok(bytes.clone()));
+        if let Some(index) = self.remote_cache.iter().rposition(|(m,v,at,_)| m == &request.0 && v == &request.1 && at.elapsed() < Duration::from_secs(300)) {
+            let entry = self.remote_cache.remove(index).unwrap();
+            let _ = tx.send(Ok(entry.3.clone()));
+            self.remote_cache.push_back(entry);
             return;
         }
         std::thread::spawn(move || {
@@ -1374,6 +1381,7 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
     let save_on_exit = state.clone();
     ui.show()?;
     ui.invoke_focus_player();
+    let updates = updater::bind(&ui,&save_on_exit);
     let mut media = None;
     let mut attempts = 0;
     let timer = slint::Timer::default();
@@ -1381,6 +1389,7 @@ pub fn run(entries: Vec<Entry>) -> crate::Result<()> {
         if let Some(ui) = weak.upgrade() {
             let mut s = state.borrow_mut();
             s.poll(&ui);
+            updates.borrow_mut().poll(&ui);
             if media.is_none() && attempts < 12 { attempts += 1; media = desktop::Desktop::new(&ui); }
             if let Some(media) = &mut media { media.poll(&ui,&mut s); }
         }
@@ -1868,6 +1877,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     println!("sidecar_library_continuous_audio_autoplay=PASS");
     println!("studio_real_catalog_queue_audio=PASS");
     println!("studio_memory={}", crate::windows::snapshot()?);
+    updater::smoke()?;
     session_restore_smoke(&path)?;
     transition_smoke(path,true)?;
     Ok(())

@@ -550,6 +550,20 @@ pub fn search_more(_query: &str) -> Result<Vec<Song>> {
 }
 
 #[cfg(feature = "catalog")]
+fn project_artist(a: rustypipe::model::ArtistItem) -> Option<CollectionRef> {
+    let artwork = a
+        .avatar
+        .iter()
+        .filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256), url)))
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, url)| url);
+    CollectionRef::from_json(&json!({
+        "id": a.id, "album": false, "title": a.name,
+        "artist": "Artist", "artwork": artwork
+    }))
+}
+
+#[cfg(feature = "catalog")]
 pub fn search_artists(query: &str) -> Result<Vec<CollectionRef>> {
     if !valid_query(query) {
         return Err(ProviderError::InvalidInput);
@@ -568,12 +582,7 @@ pub fn search_artists(query: &str) -> Result<Vec<CollectionRef>> {
             .items
             .into_iter()
             .take(MAX_SONGS)
-            .filter_map(|a| {
-                CollectionRef::from_json(&json!({
-                    "id": a.id, "album": false, "title": a.name,
-                    "artist": "Artist", "artwork": null
-                }))
-            })
+            .filter_map(project_artist)
             .collect())
     })
 }
@@ -684,7 +693,7 @@ pub fn artist_fixture() -> Vec<CollectionRef> {
         album: false,
         title: "Fixture artist".to_owned(),
         artist: "Artist".to_owned(),
-        artwork: None,
+        artwork: Some("https://yt3.ggpht.com/fixture-avatar".to_owned()),
     }]
 }
 
@@ -711,10 +720,32 @@ mod tests {
         let artist = artist_fixture();
         assert!(artist[0].is_artist());
         let wire = encode_collections(Ok(artist));
-        assert!(decode_collections(wire.as_bytes()).unwrap()[0].is_artist());
+        let decoded = decode_collections(wire.as_bytes()).unwrap();
+        assert!(decoded[0].is_artist());
+        assert!(decoded[0].artwork.is_some());
         let wire = encode_suggestions(Ok(vec!["music".to_owned(); 20]));
         assert_eq!(decode_suggestions(wire.as_bytes()).unwrap().len(), 6);
         assert!(decode_suggestions(br#"{"version":2,"terms":[]}"#).is_err());
+    }
+
+    #[cfg(feature = "catalog")]
+    #[test]
+    fn artist_projection_preserves_valid_avatar() {
+        let artist: rustypipe::model::ArtistItem = serde_json::from_value(json!({
+            "id": "UC1234567890123456789012",
+            "name": "Fixture artist",
+            "avatar": [
+                {"url":"https://invalid.test/avatar","width":256,"height":256},
+                {"url":"https://yt3.ggpht.com/small","width":64,"height":64},
+                {"url":"https://yt3.ggpht.com/large","width":256,"height":256}
+            ],
+            "subscriber_count": null
+        }))
+        .unwrap();
+        assert_eq!(
+            project_artist(artist).unwrap().artwork.as_deref(),
+            Some("https://yt3.ggpht.com/large")
+        );
     }
 
     #[test]

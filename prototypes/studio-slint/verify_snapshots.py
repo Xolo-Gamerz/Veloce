@@ -37,7 +37,15 @@ def verify(name,width,height):
         check(im,width-5,72,RAIL,"sidecar starts below header")
         check(im,width-5,height-103,RAIL,"sidecar reaches dock")
         has(im,(width-265,92,width-60,126),TEXT,10,"on deck heading")
-    has(im,(17,14,47,44),ACCENT,100,"brand icon")
+    brand_box = (17,14,47,44)
+    if name in ("empty-home","empty-playlists","detail","focus","liked"):
+        # Production SVG: dark rounded tile, lavender V and pale play triangle.
+        # Keep independent color landmarks so a missing or blank image fails.
+        has(im,brand_box,(36,33,49),150,"live brand tile")
+        has(im,brand_box,(205,188,255),60,"live brand V")
+        has(im,brand_box,(246,240,255),5,"live brand play mark")
+    else:
+        has(im,brand_box,ACCENT,100,"preview brand icon")
     has(im,(57,0,179,36),TEXT,12,"brand wordmark")
     has(im,(width//2-25,height-56,width//2+25,height-10),ACCENT,180,"centered playback button")
     active={"home":90,"search":130,"albums":278,"playlists":318,"narrow":90,"empty-home":90,"empty-playlists":318,"detail":318,"focus":170,"wide":90,"liked":238}.get(name)

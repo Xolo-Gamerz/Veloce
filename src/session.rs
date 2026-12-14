@@ -491,8 +491,9 @@ fn run_track_with(
         _ => None,
     };
     let may_prefetch = matches!(entry, Entry::External(_) | Entry::File(_));
+    let source_open_ms = started.elapsed().as_millis();
     if control.gui {
-        eprintln!("audio_source_open_ms={}", started.elapsed().as_millis());
+        eprintln!("audio_source_open_ms={source_open_ms}");
     }
     let mut reported = false;
     let decoded = play_track(
@@ -507,6 +508,18 @@ fn run_track_with(
                 eprintln!("audio_track_first_pcm_ms={}", started.elapsed().as_millis());
                 if let Some(ms) = transfer.as_ref().and_then(|reader| reader.first_byte_ms()) {
                     eprintln!("audio_resolver_first_byte_ms={ms}");
+                }
+                // Keep only numeric timings, no track identifiers or stream URLs.
+                // A single opt-in report is overwritten rather than appended.
+                if let Some(path) = std::env::var_os("VELOCE_PLAYBACK_TIMING") {
+                    let first_byte = transfer.as_ref().and_then(|reader| reader.first_byte_ms());
+                    let report = json!({
+                        "source_open_ms": source_open_ms,
+                        "track_first_pcm_ms": started.elapsed().as_millis(),
+                        "resolver_first_byte_ms": first_byte,
+                        "source": entry.kind()
+                    });
+                    let _ = std::fs::write(path, report.to_string());
                 }
             }
             if let Some((queue, next)) = lookahead.as_mut() {
