@@ -585,15 +585,17 @@ pub enum PlaybackPhase {
 
 #[derive(Clone)]
 pub struct PlaybackSnapshot {
-    pub list: Playlist,
+    pub list: Arc<Playlist>,
     pub decoded_ms: u64,
     pub duration_ms: Option<u64>,
     pub phase: PlaybackPhase,
+    pub skipped: u64,
 }
 
 struct LiveQueue {
-    list: Playlist,
+    list: Arc<Playlist>,
     accepting: bool,
+    skipped: u64,
 }
 
 pub struct GuiPlayback {
@@ -609,8 +611,9 @@ impl GuiPlayback {
             list.advance(false);
         }
         let queue = Arc::new(Mutex::new(LiveQueue {
-            list,
+            list: Arc::new(list),
             accepting: true,
+            skipped: 0,
         }));
         let control = Arc::new(Control {
             gui: true,
@@ -660,10 +663,13 @@ impl GuiPlayback {
         if !queue.accepting || self.control.action() == Action::Quit {
             return None;
         }
-        if change(&mut queue.list) && switch && self.control.state.lock().unwrap().track != 0 {
+        if change(Arc::make_mut(&mut queue.list))
+            && switch
+            && self.control.state.lock().unwrap().track != 0
+        {
             self.control.command("skip", None);
         }
-        Some(queue.list.clone())
+        Some((*queue.list).clone())
     }
 
     pub fn command(&self, command: PlaybackCommand) {
@@ -716,6 +722,7 @@ impl GuiPlayback {
             decoded_ms: state.decoded_ms,
             duration_ms: state.duration_ms,
             phase,
+            skipped: queue.skipped,
         }
     }
 }
@@ -736,6 +743,7 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
         Some(OutputStreamBuilder::open_default_stream()?)
     };
     let device = output.as_ref().map(|stream| stream.mixer());
+    let mut consecutive_failures = 0;
     loop {
         let entry = {
             let mut q = queue.lock().unwrap();
@@ -753,12 +761,22 @@ fn run_gui_queue(control: &Control, queue: &Mutex<LiveQueue>, headless: bool) ->
         match control.end() {
             Action::Quit => break,
             Action::Skip => {} // The explicit command already selected the next item.
-            Action::Run => {
-                let Some(_) = result? else {
-                    return Err("track ended without PCM".into());
-                };
-                q.list.advance(true);
-            }
+            Action::Run => match result {
+                Ok(Some(_)) => {
+                    consecutive_failures = 0;
+                    Arc::make_mut(&mut q.list).advance(true);
+                }
+                failure => {
+                    consecutive_failures += 1;
+                    // A failed stream must not re-enter Repeat All/One.
+                    // Stop after three consecutive failures to avoid a request storm.
+                    if consecutive_failures >= 3 || q.list.upcoming.is_empty() {
+                        return failure.and_then(|_| Err("track ended without PCM".into()));
+                    }
+                    q.skipped += 1;
+                    Arc::make_mut(&mut q.list).discard_failed();
+                }
+            },
         }
         if q.list.current.is_none() {
             q.accepting = false;

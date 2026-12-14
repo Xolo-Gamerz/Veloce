@@ -20,15 +20,15 @@ use veloce::providers::catalog::{self, CollectionRef, Song};
 
 slint::include_modules!();
 
-const MAX_LIKES: usize = 1024;
+const MAX_LIKES: usize = 10_000;
 const MAX_PLAYLIST_TRACKS: usize = crate::playlist::QUEUE_LIMIT;
 const DRAWER_PAGE: usize = 32;
-const MAX_PLAYLISTS: usize = 32;
-const MAX_SAVED_COLLECTIONS: usize = 64;
+const MAX_PLAYLISTS: usize = 256;
+const MAX_SAVED_COLLECTIONS: usize = 1024;
 const LIBRARY_PAGE: usize = 40;
 const COLLECTION_PAGE: usize = 16;
 const MAX_KNOWN: usize = 128;
-const MAX_LIBRARY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_LIBRARY_BYTES: u64 = 64 * 1024 * 1024;
 
 type SearchResult = Result<Vec<Song>, String>;
 type SearchTask = (String, mpsc::Receiver<SearchResult>);
@@ -224,12 +224,18 @@ impl State {
     }
 
     fn edit(&mut self, switch: bool, change: impl FnOnce(&mut Playlist) -> bool) -> bool {
+        let mut change = Some(change);
         if let Some(playback) = &self.playback {
-            let Some(list) = playback.edit(switch, change) else { return false };
-            self.list = list;
-        } else {
-            change(&mut self.list);
+            if let Some(list) = playback.edit(switch, |list| change.take().unwrap()(list)) {
+                self.list = list;
+                return true;
+            }
+            // A click racing the end of a session must not be silently lost.
+            self.list = (*playback.snapshot().list).clone();
+            self.playback.take();
+            self.snapshot = None;
         }
+        if let Some(change) = change { change(&mut self.list); }
         true
     }
 
@@ -237,7 +243,7 @@ impl State {
         if self.playback.is_some() { return; }
         if self.list.current.is_none() { self.list.advance(false); }
         if self.list.current.is_none() { return; }
-        if let Some(item) = &self.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 4096 { self.autoplay_seen.push(item.entry.clone()); }
+        if let Some(item) = &self.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 10_000 { self.autoplay_seen.push(item.entry.clone()); }
         self.playback = Some(GuiPlayback::start(self.list.clone(), self.volume, self.fixture));
         self.snapshot = None;
         self.seek_pending = None;
@@ -255,7 +261,7 @@ impl State {
     fn command(&mut self, command: PlaybackCommand) {
         if let Some(playback) = &self.playback {
             playback.command(command);
-            self.list = playback.snapshot().list;
+            self.list = (*playback.snapshot().list).clone();
         } else if command == PlaybackCommand::Previous {
             if self.list.previous() { self.start(); }
         } else if command == PlaybackCommand::Next {
@@ -614,6 +620,10 @@ impl State {
             2 | 8 => { self.edit(false, |list| list.move_upcoming(&item.entry, delta)); }
             4 => { if Self::move_saved(&mut self.likes, &item.entry, delta) { self.save(ui); } }
             7 => {
+                if delta != 0 && self.detail.as_ref().is_some_and(|g| g.remote.is_some() && !g.items.is_empty()) {
+                    if !self.copy_remote(ui) { return; }
+                    self.notice(ui,"Created editable local mix");
+                }
                 if let Some(index) = self.detail.as_ref().and_then(|g| g.saved) {
                     if Self::move_saved(&mut self.playlists[index].items, &item.entry, delta) {
                         if let Some(g) = &mut self.detail { g.items = self.playlists[index].items.clone(); }
@@ -625,6 +635,21 @@ impl State {
         }
     }
 
+    fn copy_remote(&mut self, ui: &Studio) -> bool {
+        let Some(g) = self.detail.clone().filter(|g| g.remote.is_some() && !g.items.is_empty()) else { self.notice(ui,"Load the collection before making a copy"); return false; };
+        if self.playlists.len() >= MAX_PLAYLISTS { self.notice(ui,"Playlist storage limit reached"); return false; }
+        let stem: String = g.name.chars().take(46).collect();
+        let mut name = format!("{stem} · copy");
+        let mut n = 2;
+        while self.playlists.iter().any(|p| p.name == name) { name = format!("{stem} · copy {n}"); n += 1; }
+        self.playlists.push(SavedList { name, description: format!("Local copy of {}",g.name).chars().take(256).collect(), items: g.items });
+        let page = self.library_page;
+        if let Some(local) = self.local_group(self.playlists.len()-1) { self.open_group(ui,local); }
+        self.library_page = page;
+        self.save(ui);
+        true
+    }
+
     // Opt-in/end-of-queue fallback uses actual known library tracks only, never
     // fabricates recommendations and never repeats an item during this run.
     fn continue_from_library(&mut self) {
@@ -633,7 +658,7 @@ impl State {
             .cloned();
         if let Some(item) = candidate {
             self.autoplay_seen.push(item.entry.clone());
-            if self.autoplay_seen.len() <= 4096 { self.play_item(item); }
+            if self.autoplay_seen.len() <= 10_000 { self.play_item(item); }
         }
     }
 
@@ -787,13 +812,15 @@ impl State {
         let mut dirty = false;
         if let Some(playback) = &self.playback {
             let snapshot = playback.snapshot();
-            dirty |= !same_list(&self.list, &snapshot.list);
+            let changed = self.snapshot.as_ref().is_none_or(|old| !std::sync::Arc::ptr_eq(&old.list,&snapshot.list));
+            dirty |= changed && !same_list(&self.list, &snapshot.list);
+            if snapshot.skipped > self.snapshot.as_ref().map_or(0,|s| s.skipped) { ui.set_notice("Track unavailable · playing next".into()); self.notice_until = Some(Instant::now()+Duration::from_secs(4)); }
             if self.list.current.as_ref().map(|i| &i.entry) != snapshot.list.current.as_ref().map(|i| &i.entry) {
                 self.seek_pending = None;
-                if let Some(item) = &snapshot.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 4096 { self.autoplay_seen.push(item.entry.clone()); }
+                if let Some(item) = &snapshot.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 10_000 { self.autoplay_seen.push(item.entry.clone()); }
             }
-            let history_changed = !same_items(&self.list.history, &snapshot.list.history);
-            self.list = snapshot.list.clone();
+            let history_changed = changed && !same_items(&self.list.history, &snapshot.list.history);
+            if changed { self.list = (*snapshot.list).clone(); }
             if history_changed { self.save(ui); }
             let finished = matches!(snapshot.phase, PlaybackPhase::Finished);
             let terminal = finished || matches!(snapshot.phase, PlaybackPhase::Failed(_));
@@ -931,20 +958,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.open_group(&w,g);
         }
     });
-    action!(on_copy_collection, |s,w| {
-        if let Some(g) = s.detail.clone() && g.remote.is_some() && !g.items.is_empty() {
-            if s.playlists.len() >= MAX_PLAYLISTS { s.notice(&w, "Playlist limit reached"); }
-            else {
-                let stem: String = g.name.chars().take(46).collect();
-                let mut name = format!("{stem} · copy");
-                let mut n = 2;
-                while s.playlists.iter().any(|p| p.name == name) { name = format!("{stem} · copy {n}"); n += 1; }
-                s.playlists.push(SavedList { name, description: format!("Local copy of {}",g.name).chars().take(256).collect(), items: g.items });
-                if let Some(local) = s.local_group(s.playlists.len()-1) { s.open_group(&w,local); }
-                s.save(&w);
-            }
-        } else { s.notice(&w, "Load the collection before making a copy"); }
-    });
+    action!(on_copy_collection, |s,w| { s.copy_remote(&w); });
     action!(on_save_collection, |s,w| {
         if let Some(r) = s.detail.as_ref().and_then(|g| g.remote.clone()) {
             if s.saved_collections.iter().any(|x| x.id == r.id && x.album == r.album) {

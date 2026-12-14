@@ -3,7 +3,7 @@ use crate::media::Entry;
 use std::collections::VecDeque;
 
 pub const LIMIT: usize = 32;
-pub const QUEUE_LIMIT: usize = 1024;
+pub const QUEUE_LIMIT: usize = 10_000;
 
 #[derive(Clone)]
 pub struct Item {
@@ -190,12 +190,20 @@ impl Playlist {
         let switched = self.play_now(first);
         self.enrolled = true;
         let include_prefix = shuffle || self.repeat == Repeat::All;
-        for item in items.iter().skip(start + 1).cloned() {
-            self.add(item);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(current) = &self.current {
+            seen.insert(current.entry.clone());
         }
-        if include_prefix {
-            for item in items.into_iter().take(start) {
-                self.add(item);
+        let (prefix, suffix) = items.split_at(start + 1);
+        for item in suffix
+            .iter()
+            .chain(prefix[..start].iter().filter(|_| include_prefix))
+        {
+            if self.upcoming.len() >= QUEUE_LIMIT {
+                break;
+            }
+            if seen.insert(item.entry.clone()) {
+                self.upcoming.push_back(item.clone());
             }
         }
         self.shuffle = shuffle;
@@ -232,6 +240,11 @@ impl Playlist {
         } else {
             false
         }
+    }
+
+    pub fn discard_failed(&mut self) {
+        self.current = self.upcoming.pop_front();
+        self.enrolled = self.current.is_some();
     }
 
     pub fn advance(&mut self, natural: bool) -> bool {
@@ -358,6 +371,32 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 89);
+    }
+
+    #[test]
+    fn failed_track_is_not_repeated() {
+        let tracks: Vec<_> = (0..3).map(|i| item(&format!("{i:011}"))).collect();
+        let mut p = Playlist {
+            repeat: Repeat::All,
+            ..Playlist::default()
+        };
+        assert!(p.play_context(tracks.clone(), 0, false));
+        p.discard_failed();
+        assert_eq!(p.current.as_ref().unwrap().entry, tracks[1].entry);
+        assert!(!p.contains(&tracks[0].entry));
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, tracks[2].entry);
+        assert!(p.advance(true));
+        assert_eq!(p.current.as_ref().unwrap().entry, tracks[1].entry);
+    }
+
+    #[test]
+    fn collection_capacity_reaches_ten_thousand() {
+        let tracks: Vec<_> = (0..10_000).map(|i| item(&format!("{i:011}"))).collect();
+        let mut p = Playlist::default();
+        assert!(p.play_all(tracks, false));
+        assert_eq!(p.upcoming.len(), 9999);
+        assert_eq!(p.history.len(), 0);
     }
 
     #[test]

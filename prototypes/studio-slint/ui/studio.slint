@@ -85,7 +85,7 @@ component DragGrip inherits Rectangle {
     callback dropped(int);
     property <bool> dragging: false;
     property <int> delta: 0;
-    background: dragging ? Theme.selection : transparent;
+    background: dragging ? Theme.selection : grip.has-hover ? Theme.hover : transparent;
     border-radius: 6px;
     Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.dragging ? "\{max(1,root.number+root.delta)}" : "≡"; color: root.dragging ? Theme.accent : Theme.dim; horizontal-alignment: center; font-size: 15px; font-weight: 650; }
     grip := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: move;
@@ -122,7 +122,7 @@ component SongRow inherits Rectangle {
     background: selected ? #292438 : row-hit.has-hover ? Theme.panel : transparent;
     Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: #24252d; }
     row-hit := TouchArea { x: root.reorderable ? 34px : 0px; y: 0px; height: parent.height; width: parent.width - self.x - (root.library-actions ? 80px : 42px); mouse-cursor: pointer; clicked => { root.select(); } }
-    if root.reorderable: DragGrip { x: 4px; y: 5px; width: 26px; height: parent.height - 10px; number: root.number; started => { root.drag-start(); } dropped(delta) => { root.drag-drop(delta); } }
+    if root.reorderable: DragGrip { x: 2px; y: 5px; width: 31px; height: parent.height - 10px; number: root.number; started => { root.drag-start(); } dropped(delta) => { root.drag-drop(delta); } }
     if !root.reorderable: Label { y: 0px; x: 8px; width: 25px; height: parent.height; horizontal-alignment: center; text: root.selected ? "♪" : "\{root.number}"; font-size: 12px; color: root.selected ? Theme.accent : Theme.dim; }
     Cover { x: 34px; y: 8px; width: 46px; height: 46px; art: root.song.art; photo: root.song.cover; has-photo: root.song.has-cover; border-radius: 8px; }
     Label { x: 91px; y: 12px; width: max(0px,(parent.width - (root.library-actions ? 230px : 190px))*(root.narrow ? 1.0 : 0.61)); height: 22px; text: root.song.title; font-weight: 550; font-size: 15px; color: root.selected ? Theme.accent : Theme.text; }
@@ -462,6 +462,7 @@ export component Studio inherits Window {
                 TextInput { x: 36px; y: 0px; width: parent.width - 188px; height: parent.height; single-line: true; vertical-alignment: center; color: Theme.text; text <=> root.library-filter; edited => { root.filter-library(self.text); } }
                 Nav { x: parent.width - 142px; y: 2px; width: 139px; height: 35px; glyph: @image-url("assets/queue.svg"); label: root.sort-mode == 0 ? "Manual order" : root.sort-mode == 1 ? "Title A–Z" : root.sort-mode == 2 ? "Artist A–Z" : "Duration"; clicked => { root.cycle-sort(); } }
             }
+            if root.live && (root.page == 4 || root.page == 7) && root.sort-mode == 0 && root.library-filter == "": Kicker { x: 0px; y: root.song-y - 35px; width: 310px; height: 15px; text: root.remote-detail ? "DRAG A TRACK TO CREATE AN EDITABLE MIX" : "DRAG THE GRIP TO REORDER"; color: Theme.dim; }
             if root.live && root.page == 7 && root.playlist-detail: Nav { x: 0px; y: 251px; width: 152px; label: "Edit details"; glyph: @image-url("assets/edit.svg"); clicked => { root.detail-name = root.heading; root.playlist-description = root.detail-description; root.playlist-form = 2; } }
             if root.live && root.page == 7 && root.playlist-detail: IconButton { x: 306px; y: 208px; glyph: @image-url("assets/close.svg"); clicked => { root.confirm-delete = true; } }
             if root.page == 7 && root.playlist-detail: Primary { x: 146px; y: 205px; width: 155px; glyph: @image-url("assets/plus.svg"); label: "Save current"; clicked => { root.save-to-playlist(); } visible: root.live; }
@@ -476,7 +477,7 @@ export component Studio inherits Window {
             if root.live && root.page == 2: Nav { x: 0px; y: 170px; width: 210px; height: 32px; glyph: @image-url("assets/repeat.svg"); label: root.autoplay ? "Library autoplay: on" : "Library autoplay: off"; active: root.autoplay; clicked => { root.toggle-autoplay(); } }
             if root.page == 2: IconButton { x: parent.width - 40px; y: 10px; glyph: @image-url("assets/trash.svg"); clicked => { root.confirm-clear = true; } }
             if !root.collection-grid && !root.home && root.page != 11: Label { x: parent.width - 100px; y: root.song-y - 26px; width: 100px; height: 25px; text: "\{root.live ? root.song-total : root.songs.length} songs"; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
-            for t[i] in (!root.collection-grid && !root.home && root.page != 11 ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*65px; width: parent.width; song: t; number: i+1+root.library-page*40; selected: t.id == root.current.id; reorderable: root.live && (root.page == 2 || root.page == 8 || ((root.page == 4 || (root.page == 7 && root.playlist-detail)) && root.sort-mode == 0 && root.library-filter == "")); drag-start => { root.reordering = true; } drag-drop(delta) => { root.reordering = false; root.reorder-track(t.id,delta); } remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } more-action => { root.menu-from-queue = false; root.menu-track = t; root.song-menu = true; } select => { if root.live && (root.page == 2 || root.page == 8) { root.select-queued(t.id); } else { root.select-track(t.id); } } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
+            for t[i] in (!root.collection-grid && !root.home && root.page != 11 ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*65px; width: parent.width; song: t; number: i+1+root.library-page*40; selected: t.id == root.current.id; reorderable: root.live && (root.page == 2 || root.page == 8 || ((root.page == 4 || (root.page == 7 && (root.playlist-detail || root.remote-detail))) && root.sort-mode == 0 && root.library-filter == "")); drag-start => { root.reordering = true; } drag-drop(delta) => { root.reordering = false; root.reorder-track(t.id,delta); } remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } more-action => { root.menu-from-queue = false; root.menu-track = t; root.song-menu = true; } select => { if root.live && (root.page == 2 || root.page == 8) { root.select-queued(t.id); } else { root.select-track(t.id); } } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
             if !root.collection-grid && !root.home && root.page != 11 && root.songs.length == 0: EmptyState { x: 0px; y: root.song-y+10px; width: parent.width; glyph: @image-url("assets/history.svg"); title: root.home ? "No listening history yet" : "No songs here yet"; subtitle: root.home ? "Your completed or previously played tracks appear here." : "Find music using the search bar."; }
         }
     }
@@ -562,10 +563,10 @@ export component Studio inherits Window {
                     if n.action == 2 { root.queue-track(root.menu-track.id); }
                     if n.action == 3 { root.choose-playlist(root.menu-track.id); }
                     if n.action == 4 { root.like-track(root.menu-track.id); }
-                    if n.action == 5 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && root.playlist-detail)) { root.reorder-track(root.menu-track.id,-1); } else { root.move-queue(root.menu-track.id,-1); } }
-                    if n.action == 6 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && root.playlist-detail)) { root.reorder-track(root.menu-track.id,1); } else { root.move-queue(root.menu-track.id,1); } }
+                    if n.action == 5 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || root.remote-detail))) { root.reorder-track(root.menu-track.id,-1); } else { root.move-queue(root.menu-track.id,-1); } }
+                    if n.action == 6 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || root.remote-detail))) { root.reorder-track(root.menu-track.id,1); } else { root.move-queue(root.menu-track.id,1); } }
                     if n.action == 7 { if !root.menu-from-queue && root.playlist-detail && root.page == 7 { root.remove-playlist-track(root.menu-track.id); } else { root.remove-track(root.menu-track.id); } }
-                    if n.action == 8 || n.action == 9 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && root.playlist-detail)) { root.reorder-track(root.menu-track.id,n.action == 8 ? -100000 : 100000); } else { root.move-queue(root.menu-track.id,n.action == 8 ? -100000 : 100000); } }
+                    if n.action == 8 || n.action == 9 { if !root.menu-from-queue && (root.page == 4 || (root.page == 7 && (root.playlist-detail || root.remote-detail))) { root.reorder-track(root.menu-track.id,n.action == 8 ? -100000 : 100000); } else { root.move-queue(root.menu-track.id,n.action == 8 ? -100000 : 100000); } }
                 }
             }
         }

@@ -5,6 +5,8 @@ on:
     paths:
       - 'prototypes/studio-slint/**'
       - 'src/playlist.rs'
+      - 'src/session.rs'
+      - 'src/media.rs'
       - 'src/gui.rs'
       - 'src/providers/catalog.rs'
       - 'src/providers/external.rs'
