@@ -1,7 +1,7 @@
 """Win32 process snapshots for profile_catalog (Python standard library only)."""
 
 import ctypes as ct
-from ctypes.wintypes import BOOL, DWORD, HANDLE, LONG, WCHAR
+from ctypes.wintypes import BOOL, DWORD, FILETIME, HANDLE, LONG, WCHAR
 
 TH32CS_SNAPPROCESS = 2
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -44,6 +44,22 @@ _next = _bind("Process32NextW", BOOL, HANDLE, ct.POINTER(ProcessEntry))
 _open = _bind("OpenProcess", HANDLE, DWORD, BOOL, DWORD)
 _close = _bind("CloseHandle", BOOL, HANDLE)
 _read = _bind("K32GetProcessMemoryInfo", BOOL, HANDLE, ct.POINTER(MemoryCounters), DWORD)
+_times = _bind("GetProcessTimes", BOOL, HANDLE, *([ct.POINTER(FILETIME)] * 4))
+
+
+def cpu_seconds(pid: int) -> float:
+    """Native CPU time across all threads, excluding the sampler and children."""
+    handle = _open(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        created, exited, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
+        if not _times(handle, ct.byref(created), ct.byref(exited), ct.byref(kernel), ct.byref(user)):
+            raise ct.WinError(ct.get_last_error())
+        ticks = sum((v.dwHighDateTime << 32) | v.dwLowDateTime for v in (kernel, user))
+        return ticks / 10_000_000
+    finally:
+        _close(handle)
 
 
 def process_tree() -> dict[int, list[int]]:
