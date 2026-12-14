@@ -181,6 +181,7 @@ impl Playlist {
 
     /// Select a track from a collection and enqueue its successors. In shuffle
     /// mode the remaining collection is shuffled exactly once, not per advance.
+    #[cfg(any(studio_frontend, test))]
     pub fn play_context(&mut self, items: Vec<Item>, start: usize, shuffle: bool) -> bool {
         let Some(first) = items.get(start).cloned() else {
             return false;
@@ -204,6 +205,7 @@ impl Playlist {
         switched
     }
 
+    #[cfg(any(studio_frontend, test))]
     pub fn play_all(&mut self, items: Vec<Item>, shuffle: bool) -> bool {
         let start = if shuffle {
             self.random_index(items.len())
@@ -215,6 +217,7 @@ impl Playlist {
 
     /// Move an existing item by an arbitrary signed offset, preserving all
     /// intervening items and never touching the current track.
+    #[cfg(any(studio_frontend, test))]
     pub fn move_upcoming(&mut self, entry: &Entry, delta: i32) -> bool {
         let Some(from) = self.upcoming.iter().position(|i| &i.entry == entry) else {
             return false;
@@ -360,8 +363,10 @@ mod tests {
     #[test]
     fn repeat_all_context_wraps_after_the_end() {
         let tracks: Vec<_> = (0..6).map(|i| item(&format!("{i:011}"))).collect();
-        let mut p = Playlist::default();
-        p.repeat = Repeat::All;
+        let mut p = Playlist {
+            repeat: Repeat::All,
+            ..Playlist::default()
+        };
         assert!(p.play_context(tracks.clone(), 3, false));
         for i in [4, 5, 0, 1, 2, 3] {
             assert!(p.advance(true));
@@ -372,9 +377,11 @@ mod tests {
     #[test]
     fn repeat_all_shuffle_replays_complete_cycles() {
         let tracks: Vec<_> = (0..60).map(|i| item(&format!("{i:011}"))).collect();
-        let mut p = Playlist::default();
-        p.repeat = Repeat::All;
-        assert!(p.play_context(tracks, 0, true));
+        let mut p = Playlist {
+            repeat: Repeat::All,
+            ..Playlist::default()
+        };
+        assert!(p.play_all(tracks, true));
         let mut first = Vec::new();
         for _ in 0..60 {
             first.push(p.current.as_ref().unwrap().entry.clone());

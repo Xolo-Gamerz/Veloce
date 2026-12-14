@@ -48,6 +48,7 @@ def verify(name,width,height):
     if name in ("home","narrow","empty-home","wide"):
         has(im,(start,97,start+min(550,content),157),TEXT,20,"listening room title")
         check(im,start+25,170,(39,35,46),"stage padding")
+        has(im,(start+content-75,338,start+content-13,354),(151,153,165),6,"V / 01 footer visible")
         has(im,(start+5,80+82+36,start+min(450,content),80+82+90),TEXT,20,"stage title")
         if width>1600:
             check(im,rail+8,170,BG,"capped central content")

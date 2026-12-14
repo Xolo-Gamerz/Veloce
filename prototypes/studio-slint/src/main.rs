@@ -164,7 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     bind!(on_toggle_autoplay, |s,w| { w.set_autoplay(!w.get_autoplay()); });
     bind!(on_cycle_sort, |s,w| { w.set_sort_mode((w.get_sort_mode()+1)%4); });
     bind!(on_filter_library, |s,w,value| { w.set_library_filter(value); });
-    bind!(on_reorder_track, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) { let j = (i as i64 + i64::from(step)).clamp(0,s.queue.len() as i64 - 1) as usize; let item = s.queue.remove(i); s.queue.insert(j,item); } });
+    bind!(on_reorder_track, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) { let j = (i as i64 + i64::from(step)).clamp(0,s.queue.len() as i64 - 1) as usize; let item = s.queue.remove(i); s.queue.insert(j,item); if std::env::args().any(|x| x == "--drag-probe") { println!("preview_drag_order={:?}",s.queue); } } });
     bind!(on_move_queue, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) && let Some(j) = i.checked_add_signed(step.signum() as isize) && j < s.queue.len() { s.queue.swap(i,j); } });
     bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
     bind!(on_select_track, |s,w,id| { s.select(id); reset_position(&w); });
@@ -251,6 +251,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ui.get_page(), 6);
         assert_eq!(ui.get_collections().row_count(), 3);
         println!("studio_actions=PASS");
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|x| x == "--drag-probe") {
+        ui.set_live(true);
+        ui.set_drawer(false);
+        ui.set_playing(false);
+        ui.invoke_navigate(2);
+        ui.window().set_size(slint::LogicalSize::new(820.0,600.0));
+        ui.run()?;
         return Ok(());
     }
     if args.get(1).is_some_and(|x| x == "--restore-probe") {

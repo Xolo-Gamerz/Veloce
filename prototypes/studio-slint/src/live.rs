@@ -565,6 +565,7 @@ impl State {
         if items.is_empty() { return; }
         self.autoplay_seen.clear();
         if self.edit(true, |list| list.play_all(items, shuffle)) {
+            if let Some(item) = &self.list.current { self.autoplay_seen.push(item.entry.clone()); }
             if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Resume); }
             self.start();
             self.save(ui);
@@ -576,6 +577,7 @@ impl State {
         self.autoplay_seen.clear();
         let same = self.list.current.as_ref().is_some_and(|c| c.entry == items[index].entry);
         if self.edit(true, |list| list.play_context(items, index, shuffle)) {
+            if let Some(item) = &self.list.current { self.autoplay_seen.push(item.entry.clone()); }
             if same {
                 if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Resume); }
             }
@@ -607,7 +609,7 @@ impl State {
 
     fn reorder_visible(&mut self, ui: &Studio, id: i32, delta: i32) {
         let Some(item) = self.item(id) else { return };
-        if matches!(ui.get_page(), 4 | 7) && (self.sort_mode != 0 || !self.library_filter.is_empty()) { return; }
+        if matches!(ui.get_page(), 4 | 7) && (self.sort_mode != 0 || !self.library_filter.is_empty()) { self.notice(ui, "Choose Manual order and clear the filter to move tracks"); return; }
         match ui.get_page() {
             2 | 8 => { self.edit(false, |list| list.move_upcoming(&item.entry, delta)); }
             4 => { if Self::move_saved(&mut self.likes, &item.entry, delta) { self.save(ui); } }
@@ -1264,6 +1266,49 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     println!("studio_repeat_all_one_off=PASS");
+    // Real library playback: click a liked song, naturally advance to the second,
+    // then use the opt-in library fallback for a third distinct local fixture.
+    let second = std::env::temp_dir().join(format!("veloce-next-{}.wav", std::process::id()));
+    let third = std::env::temp_dir().join(format!("veloce-autoplay-{}.wav", std::process::id()));
+    std::fs::copy(PathBuf::from(path.clone()), &second)?;
+    std::fs::copy(PathBuf::from(path.clone()), &third)?;
+    let second_entry = Entry::File(second.clone().into_os_string());
+    let third_entry = Entry::File(third.clone().into_os_string());
+    {
+        let mut s = state.borrow_mut();
+        s.likes = vec![Entry::File(path.clone()).into(), second_entry.clone().into()];
+        s.known.clear();
+        s.known.push_back(Record { item: third_entry.clone().into(), album: String::new() });
+        s.autoplay = true;
+    }
+    ui.invoke_navigate(4);
+    ui.invoke_select_track(ui.get_songs().row_data(0).unwrap().id);
+    assert_eq!(state.borrow().list.upcoming.len(),1);
+    assert_eq!(state.borrow().list.upcoming[0].entry,second_entry);
+    let started = Instant::now();
+    let mut seen_second = false;
+    let mut seen_third = false;
+    loop {
+        state.borrow_mut().poll(&ui);
+        let s = state.borrow();
+        if let Some(snap) = &s.snapshot {
+            if let Some(current) = &snap.list.current && snap.decoded_ms > 100 {
+                seen_second |= current.entry == second_entry;
+                seen_third |= current.entry == third_entry;
+            }
+            if let PlaybackPhase::Failed(reason) = &snap.phase { return Err(format!("library playback: {reason}").into()); }
+        }
+        if s.playback.is_none() && s.list.current.is_none() {
+            assert!(seen_second && seen_third,"collection continuation or autoplay did not play audio");
+            break;
+        }
+        drop(s);
+        if started.elapsed() > Duration::from_secs(16) { return Err("library playback timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_file(second);
+    let _ = std::fs::remove_file(third);
+    println!("sidecar_library_continuous_audio_autoplay=PASS");
     println!("studio_real_catalog_queue_audio=PASS");
     println!("studio_memory={}", crate::windows::snapshot()?);
     Ok(())
