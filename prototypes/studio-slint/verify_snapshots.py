@@ -51,8 +51,8 @@ def verify(name,width,height):
     if name=="liked":
         has(im,(0,height-64,width//2-100,height-5),RED,40,"filled heart on dock")
     if name=="empty-playlists":
-        check(im,start+40,190,(28,30,36),"creation field")
-        check(im,start+40,228,BG,"gap below creation form")
+        has(im,(start,162,start+146,202),ACCENT,100,"new playlist button")
+        check(im,start+40,228,BG,"gap below creation action")
         has(im,(start+60,246,start+350,307),TEXT,10,"empty playlist card")
     if name=="detail":
         has(im,(start+145,114,start+int(content),174),TEXT,10,"liner title")
