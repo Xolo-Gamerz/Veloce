@@ -83,7 +83,9 @@ impl RangeReader {
     }
 
     fn fetch(&mut self) -> io::Result<()> {
-        match self.fetch_once() {
+        let url = self.url.clone();
+        let mut request = || veloce::transport::with_media_slot(&url, None, || self.fetch_once());
+        match request() {
             Err(error)
                 if matches!(
                     error.kind(),
@@ -91,7 +93,7 @@ impl RangeReader {
                 ) =>
             {
                 std::thread::sleep(Duration::from_millis(200));
-                self.fetch_once()
+                request()
             }
             result => result,
         }
