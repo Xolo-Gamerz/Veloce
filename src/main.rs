@@ -1,3 +1,10 @@
+// The production player is a native Windows GUI. Keep the engine CLI and
+// Rust test harness on the console subsystem for automation and diagnostics.
+#![cfg_attr(
+    all(windows, studio_frontend, not(test)),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(all(windows, not(studio_frontend), feature = "legacy-gui"))]
 mod gui;
 #[cfg(all(windows, studio_frontend))]
@@ -25,7 +32,7 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("veloce: {error}");
+            eprintln!("sondle: {error}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -35,7 +42,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "Veloce 0.1.0\nUsage: veloce gui [file|authorized-https-url|yt:authorized-id ...]\n       veloce play <WAV or M4A path or HTTPS URL>\n       veloce play-queue <input1> [input2 ... input32]\n       veloce profile-queue <input1> [input2 ... input32]\n       veloce profile <input> [cycles]\n       veloce resilient-play <authorized-https-url>\n       veloce resilient-profile <authorized-https-url>\n       veloce transport-probe <authorized-https-url>\n       veloce device-smoke\n       veloce catalog-search <manifest.json> <query>\n       veloce play-catalog <manifest.json> <track-id> [track-id ...]\n       veloce profile-catalog <manifest.json> <track-id> [track-id ...]\n       veloce music-search <query>\n       veloce music-play <track-id> [track-id ...]\n       veloce music-profile <track-id> [track-id ...]\n       veloce yt-search <query>\n       veloce yt-external-search <query>\n       veloce songs-search <query>\n       veloce yt-resolve <video-id>\n       veloce yt-play <video-id-or-url> [video-id-or-url ...]\n       veloce yt-profile <video-id-or-url> [video-id-or-url ...]\n       veloce yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       veloce yt-bench <authorized-video-id-or-url> [more ...]\n       veloce yt-bench-headless <authorized-video-id-or-url> [more ...]\n       veloce engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       veloce yt-session <authorized-video-id-or-url> [more ...]\n       veloce yt-session-headless <authorized-video-id-or-url> [more ...]\n       veloce yt-direct-play <video-id-or-url> [more ...]\n       veloce yt-direct-profile <video-id-or-url> [more ...]\n       veloce yt-stream-probe <authorized-video-id-or-url>\n       veloce yt-fetch-play <authorized-video-id-or-url> [more ...]\n       veloce yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       veloce yt-search-play <query> <result-number>\n       veloce yt-search-profile <query> <result-number>";
+    let usage = "Sondle 0.1.0\nUsage: sondle gui [file|authorized-https-url|yt:authorized-id ...]\n       sondle play <WAV or M4A path or HTTPS URL>\n       sondle play-queue <input1> [input2 ... input32]\n       sondle profile-queue <input1> [input2 ... input32]\n       sondle profile <input> [cycles]\n       sondle resilient-play <authorized-https-url>\n       sondle resilient-profile <authorized-https-url>\n       sondle transport-probe <authorized-https-url>\n       sondle device-smoke\n       sondle catalog-search <manifest.json> <query>\n       sondle play-catalog <manifest.json> <track-id> [track-id ...]\n       sondle profile-catalog <manifest.json> <track-id> [track-id ...]\n       sondle music-search <query>\n       sondle music-play <track-id> [track-id ...]\n       sondle music-profile <track-id> [track-id ...]\n       sondle yt-search <query>\n       sondle resolver-version\n       sondle yt-external-search <query>\n       sondle songs-search <query>\n       sondle yt-resolve <video-id>\n       sondle yt-play <video-id-or-url> [video-id-or-url ...]\n       sondle yt-profile <video-id-or-url> [video-id-or-url ...]\n       sondle yt-recover-bench <authorized-video-id-or-url> [--fault-after-bytes N]\n       sondle yt-recover-bench-headless <authorized-video-id-or-url> [--fault-after-bytes N]\n       sondle yt-bench <authorized-video-id-or-url> [more ...]\n       sondle yt-bench-headless <authorized-video-id-or-url> [more ...]\n       sondle engine <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle engine-headless <file|authorized-https-url|yt:authorized-id> [more ...]\n       sondle yt-session <authorized-video-id-or-url> [more ...]\n       sondle yt-session-headless <authorized-video-id-or-url> [more ...]\n       sondle yt-direct-play <video-id-or-url> [more ...]\n       sondle yt-direct-profile <video-id-or-url> [more ...]\n       sondle yt-stream-probe <authorized-video-id-or-url>\n       sondle yt-fetch-play <authorized-video-id-or-url> [more ...]\n       sondle yt-fetch-profile <authorized-video-id-or-url> [more ...]\n       sondle yt-search-play <query> <result-number>\n       sondle yt-search-profile <query> <result-number>";
     let command = args.next();
     #[cfg(all(windows, any(studio_frontend, feature = "legacy-gui")))]
     if command.is_none() || command.as_deref() == Some(OsStr::new("gui")) {
@@ -260,6 +267,15 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(windows)]
+    if command.as_deref() == Some(OsStr::new("resolver-version")) {
+        if args.next().is_some() {
+            return Err("resolver-version takes no arguments".into());
+        }
+        let resolver = veloce::providers::external::YtDlpCliResolver::from_env();
+        println!("yt-dlp {}", resolver.version()?);
+        return Ok(());
+    }
+    #[cfg(windows)]
     if command.as_deref().and_then(OsStr::to_str) == Some("yt-external-search") {
         let query = args.next().ok_or("missing query")?;
         if args.next().is_some() {
@@ -377,7 +393,7 @@ fn run() -> Result<()> {
     ) = command.as_deref().and_then(OsStr::to_str)
     {
         let mut provider = if mode.starts_with("music-") {
-            DirectProvider::from_reader(include_bytes!("../assets/open-music.json").as_slice())?
+            DirectProvider::open_music()?
         } else {
             let manifest = args.next().ok_or("missing catalog manifest path")?;
             DirectProvider::open(manifest)?
@@ -449,7 +465,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         Some("--version" | "-V") => {
-            println!("veloce {}", env!("CARGO_PKG_VERSION"));
+            println!("sondle {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("device-smoke") => {
