@@ -68,6 +68,10 @@ fn run() -> Result<()> {
         return session::indexed_seek_smoke(&path);
     }
     #[cfg(all(windows, studio_frontend))]
+    if command.as_deref() == Some(OsStr::new("studio-snapshots")) {
+        return studio::snapshots(args.next().ok_or("missing new snapshot folder")?);
+    }
+    #[cfg(all(windows, studio_frontend))]
     if command.as_deref() == Some(OsStr::new("studio-keyboard-probe")) {
         let audio = args.next().ok_or("missing keyboard audio fixture")?;
         let report = args.next().ok_or("missing keyboard report path")?;
