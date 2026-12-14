@@ -57,6 +57,9 @@ pub fn artwork_url(value: &str) -> Option<String> {
                     | "lh5.googleusercontent.com"
                     | "lh6.googleusercontent.com"
                     | "i.ytimg.com"
+                    | "i9.ytimg.com"
+                    | "yt3.ggpht.com"
+                    | "yt3.googleusercontent.com"
             )
         )
     {
@@ -479,7 +482,20 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
         let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
             let q = client.query().unauthenticated();
             let tracks = if album {
-                q.music_album(id).await?.tracks
+                let album = q.music_album(id).await?;
+                let cover = album
+                    .cover
+                    .iter()
+                    .filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256), url)))
+                    .min_by_key(|(distance, _)| *distance)
+                    .map(|(_, url)| url);
+                let mut songs = project_bounded(album.tracks, MAX_COLLECTION_TRACKS);
+                for song in &mut songs {
+                    if cover.is_some() {
+                        song.artwork = cover.clone();
+                    }
+                }
+                return Ok(songs);
             } else if artist_id(id) {
                 q.music_artist(id, false).await?.tracks
             } else {
@@ -581,13 +597,20 @@ pub fn song_album(id: &str) -> Result<Vec<CollectionRef>> {
         .await
         .map_err(|_| ProviderError::ResolverTimeout)?
         .map_err(|_| ProviderError::InvalidResponse)?;
+        let artwork = details
+            .track
+            .cover
+            .iter()
+            .filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256), url)))
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, url)| url);
         Ok(details
             .track
             .album
             .and_then(|a| {
                 CollectionRef::from_json(&json!({
                     "id": a.id, "album": true, "title": a.name,
-                    "artist": "Album", "artwork": null
+                    "artist": "Album", "artwork": artwork
                 }))
             })
             .into_iter()
@@ -738,6 +761,8 @@ mod tests {
         assert!(artwork_url("https://lh3.googleusercontent.com.evil.test/x").is_none());
         assert!(artwork_url("https://lh3.googleusercontent.com@evil.test/x").is_none());
         assert!(artwork_url("http://lh3.googleusercontent.com/x").is_none());
+        assert!(artwork_url("https://yt3.ggpht.com/cover").is_some());
+        assert!(artwork_url("https://yt3.googleusercontent.com.evil.test/cover").is_none());
         assert_eq!(
             decode(encode(Err(ProviderError::HttpForbidden), None, 0).as_bytes()).unwrap_err(),
             ProviderError::HttpForbidden

@@ -297,6 +297,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_shelf(ModelRc::new(VecModel::<Collection>::default()));
             ui.set_shortcuts(ModelRc::new(VecModel::<Collection>::default()));
         }
+        if args.get(6).is_some_and(|arg| arg == "zoom-live") { ui.set_live(true); ui.set_ui_zoom(120); }
         if width < 1120.0 { ui.set_drawer(false); }
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let path = args.get(2).cloned().unwrap_or_else(|| "studio.ppm".into());

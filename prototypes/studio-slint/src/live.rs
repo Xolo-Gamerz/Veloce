@@ -118,6 +118,7 @@ struct State {
     playback: Option<GuiPlayback>,
     snapshot: Option<PlaybackSnapshot>,
     volume: f32,
+    ui_zoom: i32,
     results: Vec<Record>,
     known: VecDeque<Record>,
     likes: Vec<Item>,
@@ -161,7 +162,7 @@ impl State {
             std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Veloce").join("library.json"))
         };
         let mut state = Self {
-            list: Playlist::from_entries(entries), playback: None, snapshot: None, volume: 0.8,
+            list: Playlist::from_entries(entries), playback: None, snapshot: None, volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
@@ -187,6 +188,7 @@ impl State {
         self.saved_collections = v["collections"].as_array().into_iter().flatten()
             .take(MAX_SAVED_COLLECTIONS).filter_map(CollectionRef::from_json).collect();
         self.volume = v["volume"].as_f64().map_or(0.8, |n| n.clamp(0.0, 1.0) as f32);
+        if let Some(zoom) = v["ui_zoom"].as_i64().filter(|z| matches!(*z,100|110|120|130|140)) { self.ui_zoom = zoom as i32; }
         self.autoplay = v["autoplay"].as_bool().unwrap_or(!self.fixture);
         self.recent_searches = v["recent_searches"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| catalog::valid_query(x)).take(20).map(|x| x.chars().take(160).collect()).collect();
         self.playlists = v["playlists"].as_array().into_iter().flatten().take(MAX_PLAYLISTS)
@@ -207,7 +209,7 @@ impl State {
         let history: Vec<_> = self.list.history.iter().filter_map(to_json).collect();
         let collections: Vec<_> = self.saved_collections.iter().map(CollectionRef::to_json).collect();
         let bytes = serde_json::to_vec(&serde_json::json!({"version":2,"likes":likes,"playlists":playlists,
-            "history":history,"collections":collections,"volume":self.volume,"autoplay":self.autoplay,"recent_searches":self.recent_searches}))?;
+            "history":history,"collections":collections,"volume":self.volume,"ui_zoom":self.ui_zoom,"autoplay":self.autoplay,"recent_searches":self.recent_searches}))?;
         if bytes.len() as u64 > MAX_LIBRARY_BYTES { return Err("library exceeds size limit".into()); }
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let temp = path.with_extension("tmp");
@@ -303,9 +305,8 @@ impl State {
 
     fn search(&mut self, ui: &Studio, query: String) {
         let query: String = query.trim().chars().take(256).collect();
-        if query.is_empty() { self.suggest(ui, String::new()); return; }
-        ui.set_suggestions_open(false);
-        self.suggest_due = None;
+        self.dismiss_search(ui);
+        if query.is_empty() { self.wanted_query = None; self.remote_pending = None; self.results.clear(); self.remote_results.clear(); self.search_status = "Enter a search to find music.".into(); return; }
         self.recent_searches.retain(|q| !q.eq_ignore_ascii_case(&query));
         self.recent_searches.insert(0, query.clone());
         self.recent_searches.truncate(20);
@@ -341,6 +342,12 @@ impl State {
                 .map(|r| r.songs).map_err(|e| format!("Music search unavailable: {e:?}"));
             let _ = tx.send(result);
         });
+    }
+
+    fn dismiss_search(&mut self, ui: &Studio) {
+        self.suggest_due = None;
+        self.search_suggestions.clear();
+        ui.invoke_dismiss_search();
     }
 
     fn show_suggestions(&self, ui: &Studio, query: &str) {
@@ -443,7 +450,22 @@ impl State {
                         }).collect();
                         self.known.truncate(MAX_KNOWN);
                         self.detail_status = format!("{} available songs{}", items.len(), if items.len() >= catalog::MAX_COLLECTION_TRACKS { " · collection safety limit reached" } else { "" });
-                        if let Some(g) = &mut self.detail { g.items = items; }
+                        let fallback = items.iter().find_map(|i| i.artwork.clone());
+                        let mut updated = None;
+                        if let Some(g) = &mut self.detail {
+                            if let Some(r) = &mut g.remote && r.artwork.is_none() && fallback.is_some() {
+                                r.artwork = fallback;
+                                updated = Some(r.clone());
+                            }
+                            g.items = items;
+                        }
+                        if let Some(r) = updated {
+                            if let Some(saved) = self.saved_collections.iter_mut().find(|x| x.id == r.id && x.album == r.album) {
+                                saved.artwork = r.artwork.clone();
+                                self.save(ui);
+                            }
+                            if let Some(row) = self.remote_results.iter_mut().find(|x| x.id == r.id && x.album == r.album) { row.artwork = r.artwork; }
+                        }
                     }
                     Err(e) => self.detail_status = e,
                 }
@@ -625,9 +647,17 @@ impl State {
         false
     }
 
+    fn group_image(&mut self, g: &Group) -> Option<slint::Image> {
+        let key = self.group_cover(g);
+        self.artwork.get(key.clone(),160).or_else(|| {
+            let fallback = g.items.first().and_then(cover_key);
+            if fallback != key { self.artwork.get(fallback,160) } else { None }
+        })
+    }
+
     fn group_row(&mut self, id: i32, g: &Group) -> Collection {
         let cover = if self.fixture { None } else {
-            { let key = self.group_cover(g); self.artwork.get(key, 160) }
+            self.group_image(g)
         };
         Collection { id, title: g.name.as_str().into(), subtitle: g.subtitle.as_str().into(), art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default() }
     }
@@ -636,7 +666,7 @@ impl State {
         let g = g.saved.and_then(|i| self.local_group(i)).unwrap_or(g);
         self.remember_page(ui);
         self.remote_pending = None;
-        ui.set_suggestions_open(false);
+        self.dismiss_search(ui);
         if let Some(remote) = &g.remote {
             self.detail_status = "Loading collection...".into();
             self.request_remote(if remote.is_artist() { "artist-tracks" } else if remote.album { "album-tracks" } else { "playlist-tracks" }, &remote.id);
@@ -657,6 +687,7 @@ impl State {
     }
 
     fn restore_page(&mut self, ui: &Studio, forward: bool) {
+        self.dismiss_search(ui);
         let mut old_detail = self.detail.clone();
         if let Some(g) = &mut old_detail { g.items.clear(); }
         let current = (ui.get_page(), old_detail);
@@ -844,7 +875,7 @@ impl State {
         let groups = self.groups.clone();
         let collections: Vec<_> = groups.iter().enumerate().map(|(i, g)| {
             let cover = if self.fixture { None } else {
-                { let key = self.group_cover(g); self.artwork.get(key, 160) }
+                self.group_image(g)
             };
             Collection {
                 id: i as i32, title: g.name.as_str().into(), subtitle: g.subtitle.as_str().into(),
@@ -863,7 +894,7 @@ impl State {
         ui.set_shelf(ModelRc::new(VecModel::from(shelf_rows)));
         let detail = self.detail.as_ref();
         let detail_art = if let Some(g) = detail {
-            let cover = if self.fixture { None } else { { let key = self.group_cover(g); self.artwork.get(key,160) } };
+            let cover = if self.fixture { None } else { let key = self.group_cover(g); let fallback = g.items.first().and_then(cover_key); self.artwork.get(key.clone(),160).or_else(|| if fallback != key { self.artwork.get(fallback,160) } else { None }) };
             Track { id: -1, art: -1, has_cover: cover.is_some(), cover: cover.unwrap_or_default(), ..Default::default() }
         } else { Track { id: -1, art: -1, ..Default::default() } };
         ui.set_detail_art(detail_art);
@@ -1009,7 +1040,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }};
     }
     action!(on_navigate, |s,w,page| {
-        if page != w.get_page() { s.remember_page(&w); } w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.reset_view(&w); s.remote_pending = None; s.wanted_query = None; w.set_suggestions_open(false); w.set_playlist_picker(false); w.set_confirm_delete(false); w.set_playlist_form(0); w.set_song_menu(false);
+        if page != w.get_page() { s.remember_page(&w); } w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.reset_view(&w); s.remote_pending = None; s.wanted_query = None; s.dismiss_search(&w); w.set_playlist_picker(false); w.set_confirm_delete(false); w.set_playlist_form(0); w.set_song_menu(false);
     });
     action!(on_search, |s,w,query| { if !matches!(w.get_page(),1|9|10|12) { s.remember_page(&w); } w.set_query(query.clone()); s.search(&w, query.to_string()); });
     { let weak = ui.as_weak(); let state = state.clone(); ui.on_query_edited(move |q| { if let Some(w) = weak.upgrade() { state.borrow_mut().suggest(&w,q.to_string()); } }); }
@@ -1040,7 +1071,10 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_clear_queue, |s,w| { s.edit(false, |list| { list.upcoming.clear(); true }); s.autoplay = false; s.save(&w); });
     action!(on_play_liked, |s,w,shuffle| { let items = s.library_view(4); s.play_items(&w,items,shuffle); });
     action!(on_shuffle_collection, |s,w| { let items = s.library_view(7); s.play_items(&w,items,true); });
+    action!(on_cycle_zoom, |s,w| { s.ui_zoom = match s.ui_zoom { 100 => 110, 110 => 120, 120 => 130, 130 => 140, _ => 100 }; w.set_ui_zoom(s.ui_zoom); s.save(&w); });
     action!(on_search_kind, |s,w,kind| {
+        s.dismiss_search(&w);
+        s.wanted_query = None;
         w.set_page(match kind { 1 => 9, 2 => 10, 3 => 12, _ => 1 });
         s.detail = None;
         s.remote_pending = None;
@@ -1213,6 +1247,7 @@ fn setup(entries: Vec<Entry>, fixture: bool) -> crate::Result<(Studio, Rc<RefCel
     ui.set_position(0.0);
     let state = Rc::new(RefCell::new(State::new(entries, fixture)));
     ui.set_volume(state.borrow().volume);
+    ui.set_ui_zoom(state.borrow().ui_zoom);
     state.borrow_mut().render(&ui);
     bind(&ui, &state);
     Ok((ui, state))
@@ -1323,7 +1358,21 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     let started = Instant::now();
     while ui.get_suggestions().row_count() < 2 { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(8) { return Err("suggestions fixture timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
     ui.set_suggestions_open(false);
-    ui.invoke_queue_track(track.id);
+    ui.set_query("".into());
+    ui.invoke_query_edited("".into());
+    assert!(ui.get_suggestions_open());
+    for kind in [1,2,3,0] {
+        ui.invoke_search_kind(kind);
+        assert!(!ui.get_suggestions_open());
+        assert!(!ui.get_search_focused());
+    }
+    assert!(state.borrow().suggest_due.is_none());
+    println!("sidecar_search_category_focus=PASS");
+    ui.set_query("fixture".into());
+    ui.invoke_search("fixture".into());
+    let started = Instant::now();
+    while ui.get_songs().row_count() == 0 { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(10) { return Err("search fixture timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
+    ui.invoke_queue_track(ui.get_songs().row_data(0).unwrap().id);
     ui.invoke_navigate(2);
     let id = ui.get_songs().row_data(0).unwrap().id;
     ui.invoke_queue_track(id);
@@ -1345,6 +1394,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
         if started.elapsed() > Duration::from_secs(10) { return Err("album detail fixture timed out".into()); }
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(state.borrow().detail.as_ref().and_then(|g| g.remote.as_ref()).and_then(|r| r.artwork.as_ref()).is_some());
     ui.invoke_save_collection();
     ui.invoke_like_track(ui.get_songs().row_data(0).unwrap().id);
     ui.invoke_navigate(5);
@@ -1391,6 +1441,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     {
         let mut s = state.borrow_mut();
         s.library_path = Some(temp.clone());
+        s.ui_zoom = 120;
         s.save_library()?;
         s.save_library()?; // verify replacement, not just initial creation
         s.library_path = None;
@@ -1404,6 +1455,16 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(loaded.playlists[0].description, "Saved liner notes");
     assert_eq!(loaded.playlists[0].items.len(), 1);
     assert_eq!(loaded.recent_searches[0],"fixture");
+    assert_eq!(loaded.ui_zoom,120);
+    assert!(loaded.saved_collections.iter().any(|r| r.album && r.artwork.is_some()));
+    let before = ui.get_layout_rail_width();
+    ui.invoke_cycle_zoom();
+    assert_eq!(ui.get_ui_zoom(),130);
+    assert!(ui.get_layout_rail_width() > before);
+    state.borrow_mut().ui_zoom = 100;
+    ui.set_ui_zoom(100);
+    println!("sidecar_ui_zoom_persistence=PASS");
+    live_art::format_smoke()?;
     let cover_dir = std::env::temp_dir().join(format!("veloce-cover-smoke-{}",std::process::id()));
     std::fs::create_dir_all(&cover_dir)?;
     let jpeg = cover_dir.join("source.jpg");

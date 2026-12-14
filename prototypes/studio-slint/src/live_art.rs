@@ -68,13 +68,15 @@ fn fetch(key: &Key) -> Option<Vec<u8>> {
     static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 3 || veloce::providers::catalog::artwork_url(attempt.url().as_str()).is_none() { attempt.stop() } else { attempt.follow() }
+            }))
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(6))
             .build()
             .ok()
     }).as_ref()?;
-    let response = client.get(url).send().ok()?;
+    let response = client.get(url).header(reqwest::header::ACCEPT,"image/jpeg,image/png,image/webp").send().ok()?;
     if !response.status().is_success()
         || response.content_length().is_some_and(|n| n > MAX_RESPONSE as u64)
     {
@@ -89,7 +91,8 @@ fn decode(data: Vec<u8>, edge: u32) -> Option<Vec<u8>> {
     if data.len() > MAX_RESPONSE {
         return None;
     }
-    let mut reader = image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Jpeg);
+    let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
+    if !matches!(reader.format(),Some(image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::WebP)) { return None; }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(1024);
     limits.max_image_height = Some(1024);
@@ -183,6 +186,23 @@ impl Art {
         }
         changed
     }
+}
+
+pub(super) fn format_smoke() -> crate::Result<()> {
+    use image::ImageEncoder;
+    let pixels = vec![120; 128*128*3];
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png).write_image(&pixels,128,128,image::ExtendedColorType::Rgb8)?;
+    let mut webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp).write_image(&pixels,128,128,image::ExtendedColorType::Rgb8)?;
+    for bytes in [png,webp] {
+        let rgba = decode(bytes,96).ok_or("album cover decode failed")?;
+        assert_eq!(rgba.len(),96*96*4);
+        assert_eq!(rgba[(48*96+48)*4+3],255);
+    }
+    assert!(decode(b"not an image".to_vec(),96).is_none());
+    println!("sidecar_album_png_webp_decode=PASS");
+    Ok(())
 }
 
 #[cfg(test)]

@@ -59,7 +59,10 @@ jobs:
             & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/$($spec[0]).ppm" $spec[1] $spec[2] $spec[3] $spec[4]
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          & ./target/release/veloce-studio-preview.exe --snapshot "snapshots/zoom.ppm" 0 1600 900 zoom-live
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pillow
+          python -c "from PIL import Image; im=Image.open('snapshots/zoom.ppm'); assert im.size==(1600,900); im.save('snapshots/zoom.png')"
           python verify_snapshots.py
       - name: Verify visible Windows minimize and restore
         run: python verify_restore.py
