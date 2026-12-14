@@ -1,5 +1,7 @@
 use reqwest::blocking::Client;
-use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, HeaderMap, RANGE};
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HeaderMap, RANGE,
+};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -37,6 +39,12 @@ impl RangeReader {
             ));
         }
         let url = reqwest::Url::parse(url).map_err(|_| io::Error::other("invalid media URL"))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "embedded URL credentials are unsupported",
+            ));
+        }
         // Permit unencrypted HTTP only for local development fixtures.
         if url.scheme() != "https"
             && !(url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
@@ -44,7 +52,7 @@ impl RangeReader {
             return Err(io::Error::other("remote media requires HTTPS"));
         }
         let mut builder = Client::builder()
-            .user_agent("Veloce/0.1 (https://github.com/Xolo-Gamerz/Veloce)")
+            .user_agent("Sondle/0.1 (https://github.com/anurag-05-cmd/sondle)")
             .default_headers(headers)
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none());
@@ -94,7 +102,7 @@ impl RangeReader {
         let end = start
             .saturating_add(self.block - 1)
             .min(self.length.unwrap_or(u64::MAX) - 1);
-        let response = self
+        let mut response = self
             .client
             .get(self.url.clone())
             .header(RANGE, format!("bytes={start}-{end}"))
@@ -110,6 +118,12 @@ impl RangeReader {
                 };
                 io::Error::new(kind, detail)
             })?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "media HTTP 401 Unauthorized",
+            ));
+        }
         if response.status() == reqwest::StatusCode::FORBIDDEN {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -134,8 +148,14 @@ impl RangeReader {
                 response.status()
             )));
         }
-        let (actual_start, actual_end, total) = response
-            .headers()
+        let headers = response.headers();
+        if headers
+            .get(CONTENT_ENCODING)
+            .is_some_and(|value| value != "identity")
+        {
+            return Err(io::Error::other("encoded range response rejected"));
+        }
+        let (actual_start, actual_end, total) = headers
             .get(CONTENT_RANGE)
             .and_then(|value| parse_range(value.to_str().ok()?))
             .ok_or_else(|| io::Error::other("invalid Content-Range"))?;
@@ -150,17 +170,29 @@ impl RangeReader {
             )));
         }
         let expected = actual_end - start + 1;
-        let mut bytes = std::mem::take(self.pending.get_mut());
-        bytes.clear();
-        response
-            .take(expected + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| io::Error::other("media range body read failed"))?;
-        if bytes.len() as u64 != expected {
+        if headers
+            .get(CONTENT_LENGTH)
+            .is_some_and(|v| v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(expected))
+        {
+            return Err(io::Error::other("inconsistent Content-Length"));
+        }
+        // The validated range fits one block. Reuse its allocation and publish
+        // bytes only after a complete read. A disconnect retries this same range
+        // once via fetch(), without forwarding any partial bytes to the decoder.
+        let bytes = self.pending.get_mut();
+        bytes.resize(expected as usize, 0);
+        let interrupted = |_| {
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "media range body interrupted",
+            )
+        };
+        response.read_exact(bytes).map_err(interrupted)?;
+        if response.read(&mut [0]).map_err(interrupted)? != 0 {
             return Err(io::Error::other("range body length mismatch"));
         }
         self.length = Some(total);
-        self.pending = std::io::Cursor::new(bytes);
+        self.pending.set_position(0);
         Ok(())
     }
 }
