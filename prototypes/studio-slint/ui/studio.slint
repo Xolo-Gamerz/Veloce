@@ -84,14 +84,15 @@ component SongRow inherits Rectangle {
     callback playlist-action();
     callback select();
     callback queue-action();
+    property <bool> narrow: self.width < 480px;
     height: 70px; border-radius: 10px;
     background: selected ? #242130 : row-hit.has-hover ? Theme.panel : transparent;
     row-hit := TouchArea { x: 0px; y: 0px; height: parent.height; width: parent.width - (root.library-actions ? 126px : 46px); mouse-cursor: pointer; clicked => { root.select(); } }
     Label { y: 0px; x: 8px; width: 25px; height: parent.height; horizontal-alignment: center; text: root.selected ? "♪" : "\{root.number}"; font-size: 12px; color: root.selected ? Theme.accent : Theme.dim; }
     Cover { x: 44px; y: 8px; width: 54px; height: 54px; art: root.song.art; photo: root.song.cover; has-photo: root.song.has-cover; border-radius: 8px; }
-    Label { x: 111px; y: 12px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); height: 22px; text: root.song.title; font-weight: 550; font-size: 16px; color: root.selected ? Theme.accent : Theme.text; }
-    Label { x: 111px; y: 36px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); height: 20px; text: root.song.artist; color: Theme.muted; font-size: 14px; }
-    Label { x: 122px+max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); y: 0; height: parent.height; width: max(0px,parent.width - self.x - (root.library-actions ? 179px : 99px)); text: root.song.album; color: Theme.muted; font-size: 13px; }
+    Label { x: 111px; y: 12px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*(root.narrow ? 1.0 : 0.61)); height: 22px; text: root.song.title; font-weight: 550; font-size: 16px; color: root.selected ? Theme.accent : Theme.text; }
+    Label { x: 111px; y: 36px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*(root.narrow ? 1.0 : 0.61)); height: 20px; text: root.song.artist; color: Theme.muted; font-size: 14px; }
+    Label { x: 122px+max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); y: 0; height: parent.height; width: max(0px,parent.width - self.x - (root.library-actions ? 179px : 99px)); text: root.song.album; color: Theme.muted; font-size: 13px; visible: !root.narrow; }
     Label { y: 0px; x: parent.width - (root.library-actions ? 168px : 88px); width: 42px; height: parent.height; text: root.song.duration; font-size: 13px; color: Theme.muted; horizontal-alignment: right; }
     if root.library-actions: IconButton { x: parent.width - 122px; y: 18px; glyph: @image-url("assets/heart.svg"); active: root.song.liked; clicked => { root.like-action(); } }
     if root.library-actions: IconButton { x: parent.width - 82px; y: 18px; glyph: @image-url("assets/playlist.svg"); clicked => { root.playlist-action(); } }
@@ -270,6 +271,11 @@ export component Studio inherits Window {
                 Label { x: 0px; y: 0px; width: 150px; height: parent.height; text: "Page \{root.library-page+1} of \{root.library-pages}"; color: Theme.muted; }
                 IconButton { x: 158px; y: 0px; glyph: @image-url("assets/prev.svg"); clicked => { root.library-step(-1); } }
                 IconButton { x: 200px; y: 0px; glyph: @image-url("assets/next.svg"); clicked => { root.library-step(1); } }
+            }
+            if root.live && (root.page == 5 || root.page == 6) && root.library-pages > 1: Rectangle { x: parent.width - 196px; y: 0px; width: 196px; height: 36px; background: Theme.bg;
+                Label { x: 0px; y: 0px; width: 112px; height: parent.height; text: "Page \{root.library-page+1} of \{root.library-pages}"; color: Theme.muted; }
+                IconButton { x: 116px; y: 0px; glyph: @image-url("assets/prev.svg"); clicked => { root.library-step(-1); } }
+                IconButton { x: 156px; y: 0px; glyph: @image-url("assets/next.svg"); clicked => { root.library-step(1); } }
             }
             if root.page == 7: Primary { x: 0; y: 78px; label: "Play all"; clicked => { root.play-collection(); } }
             if root.live && root.page == 7 && root.remote-detail: Primary { x: 112px; y: 78px; width: 162px; glyph: root.collection-saved ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); label: root.collection-saved ? "Unsave" : "Save collection"; clicked => { root.save-collection(); } }

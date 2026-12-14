@@ -280,9 +280,17 @@ pub struct CollectionRef {
 }
 
 pub fn collection_id(id: &str, album: bool) -> bool {
-    (if album { id.starts_with("MPRE") } else { id.starts_with("PL") || id.starts_with("OLAK") || id.starts_with("RD") || id.starts_with("VL") })
-        && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    (if album {
+        id.starts_with("MPRE")
+    } else {
+        id.starts_with("PL")
+            || id.starts_with("OLAK")
+            || id.starts_with("RD")
+            || id.starts_with("VL")
+    }) && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl CollectionRef {
@@ -311,7 +319,11 @@ impl CollectionRef {
 pub fn encode_collections(result: Result<Vec<CollectionRef>>) -> String {
     match result {
         Ok(rows) => {
-            let mut rows: Vec<_> = rows.iter().take(MAX_SONGS).map(CollectionRef::to_json).collect();
+            let mut rows: Vec<_> = rows
+                .iter()
+                .take(MAX_SONGS)
+                .map(CollectionRef::to_json)
+                .collect();
             loop {
                 let output = json!({"version":1,"collections":rows}).to_string();
                 if output.len() <= MAX_WIRE_BYTES {
@@ -332,14 +344,19 @@ pub fn decode_collections(bytes: &[u8]) -> Result<Vec<CollectionRef>> {
     if v["version"].as_u64() != Some(1) {
         return Err(ProviderError::UnsupportedCatalogVersion);
     }
-    let rows = v["collections"].as_array().ok_or(ProviderError::InvalidResponse)?;
+    let rows = v["collections"]
+        .as_array()
+        .ok_or(ProviderError::InvalidResponse)?;
     if rows.len() > MAX_SONGS {
         return Err(ProviderError::ResolverOutputTooLarge);
     }
     let mut result = Vec::<CollectionRef>::new();
     for row in rows {
         let item = CollectionRef::from_json(row).ok_or(ProviderError::InvalidResponse)?;
-        if !result.iter().any(|r| r.id == item.id && r.album == item.album) {
+        if !result
+            .iter()
+            .any(|r| r.id == item.id && r.album == item.album)
+        {
             result.push(item);
         }
     }
@@ -413,7 +430,9 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
                 q.music_playlist(id).await?.tracks.items
             };
             Ok::<_, rustypipe::error::Error>(project(tracks))
-        }).await.map_err(|_| ProviderError::ResolverTimeout)?;
+        })
+        .await
+        .map_err(|_| ProviderError::ResolverTimeout)?;
         result.map_err(|_| ProviderError::InvalidResponse)
     })
 }
@@ -427,7 +446,12 @@ pub fn collection_fixture(album: bool) -> Vec<CollectionRef> {
     vec![CollectionRef {
         id: if album { "MPREfixture" } else { "PLfixture" }.to_owned(),
         album,
-        title: if album { "Fixture album" } else { "Fixture playlist" }.to_owned(),
+        title: if album {
+            "Fixture album"
+        } else {
+            "Fixture playlist"
+        }
+        .to_owned(),
         artist: "Fixture artist".to_owned(),
         artwork: None,
     }]
@@ -440,9 +464,15 @@ mod tests {
     fn collection_wire_roundtrip_and_validation() {
         for album in [true, false] {
             let rows = collection_fixture(album);
-            assert_eq!(decode_collections(encode_collections(Ok(rows.clone())).as_bytes()).unwrap(), rows);
+            assert_eq!(
+                decode_collections(encode_collections(Ok(rows.clone())).as_bytes()).unwrap(),
+                rows
+            );
         }
-        assert!(CollectionRef::from_json(&json!({"id":"https://bad.test","album":true,"title":"x"})).is_none());
+        assert!(
+            CollectionRef::from_json(&json!({"id":"https://bad.test","album":true,"title":"x"}))
+                .is_none()
+        );
         assert!(decode_collections(b"{\"version\":2,\"collections\":[]}").is_err());
     }
 

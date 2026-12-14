@@ -24,6 +24,7 @@ const MAX_LIKES: usize = 256;
 const MAX_PLAYLISTS: usize = 32;
 const MAX_SAVED_COLLECTIONS: usize = 64;
 const LIBRARY_PAGE: usize = 40;
+const COLLECTION_PAGE: usize = 16;
 const MAX_KNOWN: usize = 128;
 const MAX_LIBRARY_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -271,6 +272,8 @@ impl State {
     fn search(&mut self, ui: &Studio, query: String) {
         let query: String = query.trim().chars().take(256).collect();
         if query.is_empty() { return; }
+        self.detail = None;
+        self.library_page = 0;
         if matches!(ui.get_page(), 9 | 10) {
             self.remote_results.clear();
             self.search_status = "Searching collections...".into();
@@ -280,6 +283,7 @@ impl State {
         }
         ui.set_page(1);
         ui.invoke_scroll_to_top();
+        self.remote_pending = None;
         self.results.clear();
         self.search_status = "Searching music...".into();
         self.wanted_query = Some(query);
@@ -418,7 +422,7 @@ impl State {
         } else {
             self.likes.insert(0, item);
         }
-        self.library_page = self.library_page.min(self.likes.len().saturating_sub(1) / LIBRARY_PAGE);
+        if ui.get_page() == 4 { self.library_page = self.library_page.min(self.page_count(4) - 1); }
         self.save(ui);
     }
 
@@ -439,10 +443,20 @@ impl State {
         self.save(ui);
     }
 
+    fn page_count(&self, page: i32) -> usize {
+        match page {
+            4 => self.likes.len().div_ceil(LIBRARY_PAGE),
+            5 => self.saved_collections.iter().filter(|r| r.album).count().div_ceil(COLLECTION_PAGE),
+            6 => (self.playlists.len() + self.saved_collections.iter().filter(|r| !r.album).count()).div_ceil(COLLECTION_PAGE),
+            _ => 1,
+        }.max(1)
+    }
+
     fn render(&mut self, ui: &Studio) {
         self.artwork.begin();
         self.registry.clear();
         let page = ui.get_page();
+        self.library_page = self.library_page.min(self.page_count(page) - 1);
         let current_item = self.list.current.clone();
         let current = current_item.as_ref().map_or_else(
             || Track { id: -1, art: -1, title: "Nothing playing".into(), artist: "Choose a song".into(), duration: "0:00".into(), ..Default::default() },
@@ -472,10 +486,10 @@ impl State {
         };
         ui.set_songs(self.rows(items, 96));
         self.groups = match page {
-            5 => self.saved_collections.iter().filter(|r| r.album).map(Self::remote_group).collect(),
+            5 => self.saved_collections.iter().filter(|r| r.album).skip(self.library_page * COLLECTION_PAGE).take(COLLECTION_PAGE).map(Self::remote_group).collect(),
             6 => self.playlists.iter().enumerate().map(|(i, p)| Group {
                 name: p.name.clone(), subtitle: format!("{} songs", p.items.len()), items: p.items.clone(), saved: Some(i), remote: None,
-            }).chain(self.saved_collections.iter().filter(|r| !r.album).map(Self::remote_group)).collect(),
+            }).chain(self.saved_collections.iter().filter(|r| !r.album).map(Self::remote_group)).skip(self.library_page * COLLECTION_PAGE).take(COLLECTION_PAGE).collect(),
             9 | 10 => self.remote_results.iter().filter(|r| r.album == (page == 9)).map(Self::remote_group).collect(),
             _ => Vec::new(),
         };
@@ -512,7 +526,7 @@ impl State {
         ui.set_remote_detail(remote.is_some());
         ui.set_collection_saved(remote.is_some_and(|r| self.saved_collections.iter().any(|x| x.id == r.id && x.album == r.album)));
         ui.set_library_page(self.library_page as i32);
-        ui.set_library_pages(self.likes.len().max(1).div_ceil(LIBRARY_PAGE) as i32);
+        ui.set_library_pages(self.page_count(page) as i32);
         ui.set_playlist_choices(ModelRc::new(VecModel::from(self.playlists.iter().map(|p| SharedString::from(p.name.as_str())).collect::<Vec<_>>())));
         ui.set_liked(current_item.as_ref().is_some_and(|q| self.likes.iter().any(|i| i.entry == q.entry)));
         ui.set_shuffle(self.list.shuffle);
@@ -576,7 +590,9 @@ impl State {
             self.search = None;
             if self.wanted_query.as_ref() == Some(&query) {
                 self.wanted_query = None;
-                match result { Ok(tracks) => self.apply_search(tracks), Err(e) => self.search_status = e }
+                if !matches!(ui.get_page(), 9 | 10) {
+                    match result { Ok(tracks) => self.apply_search(tracks), Err(e) => self.search_status = e }
+                }
                 dirty = true;
             }
             self.launch_search();
@@ -611,17 +627,19 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }};
     }
     action!(on_navigate, |s,w,page| {
-        w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.library_page = 0; s.remote_pending = None;
+        w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.library_page = 0; s.remote_pending = None; w.set_playlist_picker(false); w.set_confirm_delete(false);
     });
     action!(on_search, |s,w,query| { s.search(&w, query.to_string()); });
     action!(on_search_kind, |s,w,kind| {
         w.set_page(match kind { 1 => 9, 2 => 10, _ => 1 });
         s.detail = None;
         s.remote_pending = None;
+        s.remote_results.clear();
+        s.search_status = "Enter a search to find music.".into();
         s.search(&w, w.get_query().to_string());
     });
     action!(on_library_step, |s,w,step| {
-        s.library_page = (s.library_page as i32 + step).clamp(0, s.likes.len().saturating_sub(1).div_euclid(LIBRARY_PAGE) as i32) as usize;
+        s.library_page = (s.library_page as i32 + step).clamp(0, (s.page_count(w.get_page()) - 1) as i32) as usize;
         w.invoke_scroll_to_top();
     });
     action!(on_select_track, |s,w,id| { if let Some(item) = s.item(id) { s.play_item(item); s.save(&w); } });
@@ -636,8 +654,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         if let Some(item) = s.item(id) { s.edit(false, |list| list.remove(&item.entry)); }
     });
     action!(on_toggle_play, |s,w| { s.toggle_play(); });
-    action!(on_next_track, |s,w| { s.command(PlaybackCommand::Next); s.seek_pending = None; });
-    action!(on_previous_track, |s,w| { s.command(PlaybackCommand::Previous); s.seek_pending = None; });
+    action!(on_next_track, |s,w| { s.command(PlaybackCommand::Next); s.seek_pending = None; s.save(&w); });
+    action!(on_previous_track, |s,w| { s.command(PlaybackCommand::Previous); s.seek_pending = None; s.save(&w); });
     action!(on_toggle_shuffle, |s,w| { s.edit(false, |l| { l.shuffle = !l.shuffle; true }); });
     action!(on_cycle_repeat, |s,w| { s.edit(false, |l| { l.repeat = l.repeat.cycle(); true }); });
     action!(on_set_history, |s,w,value| { w.set_history_tab(value); });
@@ -731,6 +749,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
                 switched
             });
             s.start();
+            s.save(&w);
         }
     });
     action!(on_open_source, |s,w,value,play| {
@@ -836,10 +855,26 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_like_track(ui.get_songs().row_data(0).unwrap().id);
     ui.invoke_navigate(5);
     assert_eq!(ui.get_collections().row_count(), 1);
+    ui.invoke_search_kind(2);
+    let started = Instant::now();
+    while ui.get_collections().row_count() == 0 {
+        state.borrow_mut().poll(&ui);
+        if started.elapsed() > Duration::from_secs(10) { return Err("playlist search fixture timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ui.invoke_select_collection(0);
+    let started = Instant::now();
+    while ui.get_songs().row_count() == 0 {
+        state.borrow_mut().poll(&ui);
+        if started.elapsed() > Duration::from_secs(10) { return Err("playlist detail fixture timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ui.invoke_save_collection();
     ui.invoke_navigate(6);
+    assert_eq!(ui.get_collections().row_count(), 1);
     ui.set_playlist_name("Fixture playlist".into());
     ui.invoke_create_playlist();
-    assert_eq!(ui.get_collections().row_count(), 1);
+    assert_eq!(ui.get_collections().row_count(), 2);
     ui.invoke_navigate(4);
     assert_eq!(ui.get_songs().row_count(), 1);
     ui.invoke_choose_playlist(ui.get_songs().row_data(0).unwrap().id);
@@ -861,14 +896,14 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     loaded.library_path = Some(temp.clone());
     loaded.load_library();
     assert_eq!(loaded.likes.len(), 1);
-    assert_eq!(loaded.saved_collections.len(), 1);
+    assert_eq!(loaded.saved_collections.len(), 2);
     assert_eq!(loaded.playlists[0].name, "Renamed fixture");
     assert_eq!(loaded.playlists[0].items.len(), 1);
     let _ = std::fs::remove_file(temp);
     ui.invoke_remove_playlist_track(ui.get_songs().row_data(0).unwrap().id);
     assert_eq!(ui.get_songs().row_count(), 0);
     ui.invoke_delete_playlist();
-    assert_eq!(ui.get_collections().row_count(), 0);
+    assert_eq!(ui.get_collections().row_count(), 1);
     println!("studio_library_roundtrip=PASS");
     ui.invoke_cycle_repeat();
     assert_eq!(ui.get_repeat_mode(), 1);
