@@ -891,6 +891,24 @@ pub fn search_music(query: &str, fixture: bool) -> Result<super::catalog::Catalo
     Ok(report)
 }
 
+pub fn collection_request(
+    mode: &str,
+    value: &str,
+    fixture: bool,
+) -> Result<Vec<u8>> {
+    if !matches!(mode, "albums" | "playlists" | "album-tracks" | "playlist-tracks")
+        || !super::catalog::valid_query(value)
+    {
+        return Err(ProviderError::InvalidInput);
+    }
+    let mut command = Command::new(std::env::current_exe().map_err(|_| ProviderError::ResolverMissing)?);
+    command
+        .arg(if fixture { "collection-worker-fixture" } else { "collection-worker" })
+        .arg(mode)
+        .arg(value);
+    Ok(execute_with_gate(command, TIMEOUT, &SEARCH_FLIGHT)?.stdout)
+}
+
 fn execute(command: Command, timeout: Duration) -> Result<Output> {
     execute_with_gate(command, timeout, &SINGLE_FLIGHT)
 }

@@ -130,6 +130,40 @@ fn run() -> Result<()> {
         return Ok(());
     }
     #[cfg(windows)]
+    if let Some(worker @ ("collection-worker" | "collection-worker-fixture")) =
+        command.as_deref().and_then(OsStr::to_str)
+    {
+        use veloce::providers::catalog;
+        let mode = args.next().ok_or("missing collection mode")?;
+        let value = args.next().ok_or("missing collection value")?;
+        let value = value.to_str().ok_or("invalid collection value")?;
+        if args.next().is_some() {
+            return Err("expected exactly one collection value".into());
+        }
+        let fixture = worker == "collection-worker-fixture";
+        match mode.to_str() {
+            Some("albums" | "playlists") => {
+                let album = mode == "albums";
+                let result = if fixture {
+                    Ok(catalog::collection_fixture(album))
+                } else {
+                    catalog::search_collections(value, album)
+                };
+                println!("{}", catalog::encode_collections(result));
+            }
+            Some("album-tracks" | "playlist-tracks") => {
+                let result = if fixture {
+                    catalog::fixture()
+                } else {
+                    catalog::collection_tracks(value, mode == "album-tracks")
+                };
+                println!("{}", catalog::encode(result, None, 0));
+            }
+            _ => return Err("invalid collection mode".into()),
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
     if let Some(
         mode @ ("catalog-worker"
         | "catalog-worker-fixture"

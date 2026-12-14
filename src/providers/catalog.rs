@@ -269,9 +269,183 @@ pub fn fixture() -> Result<Vec<Song>> {
     Err(ProviderError::UnsupportedCatalogVersion)
 }
 
+/// A public collection reference, never a stream ticket or a user credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectionRef {
+    pub id: String,
+    pub album: bool,
+    pub title: String,
+    pub artist: String,
+    pub artwork: Option<String>,
+}
+
+pub fn collection_id(id: &str, album: bool) -> bool {
+    (if album { id.starts_with("MPRE") } else { id.starts_with("PL") || id.starts_with("OLAK") || id.starts_with("RD") || id.starts_with("VL") })
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl CollectionRef {
+    pub fn to_json(&self) -> Value {
+        json!({"id": self.id, "album": self.album, "title": self.title,
+            "artist": self.artist, "artwork": self.artwork})
+    }
+
+    pub fn from_json(row: &Value) -> Option<Self> {
+        let id = row["id"].as_str()?;
+        let album = row["album"].as_bool()?;
+        let title = text(row["title"].as_str()?);
+        if !collection_id(id, album) || title.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_owned(),
+            album,
+            title,
+            artist: text(row["artist"].as_str().unwrap_or_default()),
+            artwork: row["artwork"].as_str().and_then(artwork_url),
+        })
+    }
+}
+
+pub fn encode_collections(result: Result<Vec<CollectionRef>>) -> String {
+    match result {
+        Ok(rows) => {
+            let mut rows: Vec<_> = rows.iter().take(MAX_SONGS).map(CollectionRef::to_json).collect();
+            loop {
+                let output = json!({"version":1,"collections":rows}).to_string();
+                if output.len() <= MAX_WIRE_BYTES {
+                    return output;
+                }
+                rows.pop();
+            }
+        }
+        Err(error) => json!({"version":1,"error":error.to_string()}).to_string(),
+    }
+}
+
+pub fn decode_collections(bytes: &[u8]) -> Result<Vec<CollectionRef>> {
+    if bytes.len() > MAX_WIRE_BYTES {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| ProviderError::InvalidResponse)?;
+    if v["version"].as_u64() != Some(1) {
+        return Err(ProviderError::UnsupportedCatalogVersion);
+    }
+    let rows = v["collections"].as_array().ok_or(ProviderError::InvalidResponse)?;
+    if rows.len() > MAX_SONGS {
+        return Err(ProviderError::ResolverOutputTooLarge);
+    }
+    let mut result = Vec::<CollectionRef>::new();
+    for row in rows {
+        let item = CollectionRef::from_json(row).ok_or(ProviderError::InvalidResponse)?;
+        if !result.iter().any(|r| r.id == item.id && r.album == item.album) {
+            result.push(item);
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "catalog")]
+fn collection_client() -> Result<rustypipe::client::RustyPipe> {
+    rustypipe::client::RustyPipe::builder()
+        .no_storage()
+        .no_reporter()
+        .n_http_retries(1)
+        .build()
+        .map_err(|_| ProviderError::Network)
+}
+
+#[cfg(feature = "catalog")]
+fn collection_runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| ProviderError::Network)
+}
+
+#[cfg(feature = "catalog")]
+pub fn search_collections(query: &str, album: bool) -> Result<Vec<CollectionRef>> {
+    if !valid_query(query) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            let q = client.query().unauthenticated();
+            if album {
+                let rows = q.music_search_albums(query).await?;
+                Ok::<_, rustypipe::error::Error>(rows.items.items.into_iter().take(MAX_SONGS).filter_map(|a| {
+                    CollectionRef::from_json(&json!({"id":a.id,"album":true,"title":a.name,
+                        "artist":a.artists.iter().take(8).map(|x| x.name.as_str()).collect::<Vec<_>>().join(", "),
+                        "artwork":a.cover.iter().filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256),url))).min_by_key(|(d,_)| *d).map(|(_,url)| url)}))
+                }).collect())
+            } else {
+                let rows = q.music_search_playlists(query, true).await?;
+                Ok(rows.items.items.into_iter().take(MAX_SONGS).filter(|p| !p.is_podcast).filter_map(|p| {
+                    CollectionRef::from_json(&json!({"id":p.id,"album":false,"title":p.name,
+                        "artist":"YouTube Music playlist",
+                        "artwork":p.thumbnail.iter().filter_map(|c| artwork_url(&c.url).map(|url| (c.height.abs_diff(256),url))).min_by_key(|(d,_)| *d).map(|(_,url)| url)}))
+                }).collect())
+            }
+        }).await.map_err(|_| ProviderError::ResolverTimeout)?;
+        result.map_err(|_| ProviderError::InvalidResponse)
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn search_collections(_query: &str, _album: bool) -> Result<Vec<CollectionRef>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+#[cfg(feature = "catalog")]
+pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
+    if !collection_id(id, album) {
+        return Err(ProviderError::InvalidInput);
+    }
+    collection_runtime()?.block_on(async {
+        let client = collection_client()?;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            let q = client.query().unauthenticated();
+            let tracks = if album {
+                q.music_album(id).await?.tracks
+            } else {
+                q.music_playlist(id).await?.tracks.items
+            };
+            Ok::<_, rustypipe::error::Error>(project(tracks))
+        }).await.map_err(|_| ProviderError::ResolverTimeout)?;
+        result.map_err(|_| ProviderError::InvalidResponse)
+    })
+}
+
+#[cfg(not(feature = "catalog"))]
+pub fn collection_tracks(_id: &str, _album: bool) -> Result<Vec<Song>> {
+    Err(ProviderError::UnsupportedCatalogVersion)
+}
+
+pub fn collection_fixture(album: bool) -> Vec<CollectionRef> {
+    vec![CollectionRef {
+        id: if album { "MPREfixture" } else { "PLfixture" }.to_owned(),
+        album,
+        title: if album { "Fixture album" } else { "Fixture playlist" }.to_owned(),
+        artist: "Fixture artist".to_owned(),
+        artwork: None,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_wire_roundtrip_and_validation() {
+        for album in [true, false] {
+            let rows = collection_fixture(album);
+            assert_eq!(decode_collections(encode_collections(Ok(rows.clone())).as_bytes()).unwrap(), rows);
+        }
+        assert!(CollectionRef::from_json(&json!({"id":"https://bad.test","album":true,"title":"x"})).is_none());
+        assert!(decode_collections(b"{\"version\":2,\"collections\":[]}").is_err());
+    }
+
     #[test]
     fn wire_rejects_wrong_types_versions_and_hosts() {
         let bad = json!({"version":1,"songs":[{"kind":"video","id":"AAAAAAAAAAA","title":"x"}]});

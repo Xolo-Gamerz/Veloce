@@ -1,5 +1,5 @@
 // Native Studio visual contract. Logical pixels match approved HTML/CSS.
-export struct Track { id: int, title: string, artist: string, album: string, duration: string, seconds: int, art: int, queued: bool, cover: image, has-cover: bool }
+export struct Track { id: int, title: string, artist: string, album: string, duration: string, seconds: int, art: int, queued: bool, liked: bool, cover: image, has-cover: bool }
 export struct Collection { id: int, title: string, subtitle: string, art: int, cover: image, has-cover: bool }
 global Theme {
     out property <color> bg: #101114;
@@ -79,18 +79,23 @@ component SongRow inherits Rectangle {
     in property <int> number;
     in property <bool> selected;
     in property <bool> remove-mode;
+    in property <bool> library-actions: false;
+    callback like-action();
+    callback playlist-action();
     callback select();
     callback queue-action();
     height: 70px; border-radius: 10px;
     background: selected ? #242130 : row-hit.has-hover ? Theme.panel : transparent;
-    row-hit := TouchArea { x: 0px; y: 0px; height: parent.height; width: parent.width - 46px; mouse-cursor: pointer; clicked => { root.select(); } }
+    row-hit := TouchArea { x: 0px; y: 0px; height: parent.height; width: parent.width - (root.library-actions ? 126px : 46px); mouse-cursor: pointer; clicked => { root.select(); } }
     Label { y: 0px; x: 8px; width: 25px; height: parent.height; horizontal-alignment: center; text: root.selected ? "♪" : "\{root.number}"; font-size: 12px; color: root.selected ? Theme.accent : Theme.dim; }
     Cover { x: 44px; y: 8px; width: 54px; height: 54px; art: root.song.art; photo: root.song.cover; has-photo: root.song.has-cover; border-radius: 8px; }
-    Label { x: 111px; y: 12px; width: max(0px,(parent.width - 222px)*0.61); height: 22px; text: root.song.title; font-weight: 550; font-size: 16px; color: root.selected ? Theme.accent : Theme.text; }
-    Label { x: 111px; y: 36px; width: max(0px,(parent.width - 222px)*0.61); height: 20px; text: root.song.artist; color: Theme.muted; font-size: 14px; }
-    Label { x: 122px+max(0px,(parent.width - 222px)*0.61); y: 0; height: parent.height; width: max(0px,parent.width - self.x - 99px); text: root.song.album; color: Theme.muted; font-size: 13px; }
-    Label { y: 0px; x: parent.width - 88px; width: 42px; height: parent.height; text: root.song.duration; font-size: 13px; color: Theme.muted; horizontal-alignment: right; }
-    IconButton { x: parent.width - 42px; y: 15px; glyph: root.remove-mode ? @image-url("assets/close.svg") : root.song.queued ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); active: root.song.queued && !root.remove-mode; clicked => { root.queue-action(); } }
+    Label { x: 111px; y: 12px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); height: 22px; text: root.song.title; font-weight: 550; font-size: 16px; color: root.selected ? Theme.accent : Theme.text; }
+    Label { x: 111px; y: 36px; width: max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); height: 20px; text: root.song.artist; color: Theme.muted; font-size: 14px; }
+    Label { x: 122px+max(0px,(parent.width - (root.library-actions ? 302px : 222px))*0.61); y: 0; height: parent.height; width: max(0px,parent.width - self.x - (root.library-actions ? 179px : 99px)); text: root.song.album; color: Theme.muted; font-size: 13px; }
+    Label { y: 0px; x: parent.width - (root.library-actions ? 168px : 88px); width: 42px; height: parent.height; text: root.song.duration; font-size: 13px; color: Theme.muted; horizontal-alignment: right; }
+    if root.library-actions: IconButton { x: parent.width - 122px; y: 18px; glyph: @image-url("assets/heart.svg"); active: root.song.liked; clicked => { root.like-action(); } }
+    if root.library-actions: IconButton { x: parent.width - 82px; y: 18px; glyph: @image-url("assets/playlist.svg"); clicked => { root.playlist-action(); } }
+    IconButton { x: parent.width - 42px; y: 18px; glyph: root.remove-mode ? @image-url("assets/close.svg") : root.song.queued ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); active: root.song.queued && !root.remove-mode; clicked => { root.queue-action(); } }
 }
 component Tile inherits Rectangle {
     in property <string> title;
@@ -137,6 +142,14 @@ export component Studio inherits Window {
     in property <Track> hero;
     in property <bool> live: false;
     in property <bool> playlist-detail: false;
+    in property <bool> remote-detail: false;
+    in property <bool> collection-saved: false;
+    in property <int> library-page: 0;
+    in property <int> library-pages: 1;
+    in property <[string]> playlist-choices;
+    in-out property <bool> playlist-picker: false;
+    in-out property <bool> confirm-delete: false;
+    in-out property <string> detail-name;
     in property <string> status: "";
     in-out property <string> source-path;
     in-out property <string> playlist-name;
@@ -169,6 +182,15 @@ export component Studio inherits Window {
     callback volume-changed(float);
     callback open-source(string, bool);
     callback save-to-playlist();
+    callback search-kind(int);
+    callback like-track(int);
+    callback choose-playlist(int);
+    callback add-to-playlist(int);
+    callback save-collection();
+    callback remove-playlist-track(int);
+    callback rename-playlist();
+    callback delete-playlist();
+    callback library-step(int);
     public function scroll-to-top() { main-scroll.viewport-y = 0px; }
     property <bool> compact: self.width < 900px;
     property <length> rail-w: compact ? 66px : 206px;
@@ -176,13 +198,14 @@ export component Studio inherits Window {
     property <length> main-w: self.width - rail-w - side-w;
     property <length> body-h: self.height - 160px;
     property <bool> home: page == 0;
-    property <bool> collection-grid: page == 5 || page == 6;
+    property <bool> collection-grid: page == 5 || page == 6 || page == 9 || page == 10;
+    property <bool> search-page: page == 1 || page == 9 || page == 10;
     property <length> content-w: max(0px,main-w - 48px);
     property <int> columns: collection-grid ? max(2,min(7,floor((content-w+14px)/194px))) : content-w >= 520px ? 4 : 2;
     property <length> tile-w: min(180px, (content-w - (columns - 1)*14px)/columns);
     property <length> grid-h: (home ? ceil(picks.length / (1.0 * columns)) : ceil(collections.length / (1.0 * columns)))*(tile-w+64px);
-    property <length> song-y: home ? (picks.length == 0 ? 464px : 374px+grid-h) : page == 8 ? 228px : 108px;
-    property <length> collection-y: live && page == 6 ? 156px : 84px;
+    property <length> song-y: home ? (picks.length == 0 ? 464px : 374px+grid-h) : page == 8 ? 228px : live && page == 7 ? (playlist-detail ? 210px : 145px) : live && search-page ? 160px : live && page == 4 ? 150px : 108px;
+    property <length> collection-y: live && (page == 6 || search-page) ? 156px : 84px;
     // Top bar: exact reference rail/brand/search alignment.
     Rectangle { x: 0px; y: 0px;
         width: parent.width; height: 56px; background: Theme.rail;
@@ -206,7 +229,7 @@ export component Studio inherits Window {
         Rectangle { x: 0px; y: 0px; width: root.rail-w; height: max(root.body-h,550px); background: transparent;
         if !root.compact: Label { x: 25px; y: 22px; height: 16px; text: "D I S C O V E R"; color: Theme.dim; font-size: 10px; font-weight: 650; }
         for n[i] in [{ label: "Home", glyph: @image-url("assets/home.svg"), page: 0 }, { label: "Search", glyph: @image-url("assets/search.svg"), page: 1 }]: Nav {
-            x: 13px; y: 49px+i*48px; width: parent.width - 26px; compact: root.compact; label: n.label; glyph: n.glyph; active: root.page == n.page; clicked => { root.navigate(n.page); }
+            x: 13px; y: 49px+i*48px; width: parent.width - 26px; compact: root.compact; label: n.label; glyph: n.glyph; active: root.page == n.page || (n.page == 1 && root.search-page); clicked => { root.navigate(n.page); }
         }
         if !root.compact: Label { x: 25px; y: 162px; height: 16px; text: "Y O U R   M U S I C"; color: Theme.dim; font-size: 10px; font-weight: 650; }
         for n[i] in [{ label: "Liked songs", glyph: @image-url("assets/heart.svg"), page: 4 }, { label: "Albums", glyph: @image-url("assets/disc.svg"), page: 5 }, { label: "Playlists", glyph: @image-url("assets/playlist.svg"), page: 6 }, { label: "History", glyph: @image-url("assets/history.svg"), page: 3 }, { label: "Your queue", glyph: @image-url("assets/queue.svg"), page: 2 }, { label: "Open audio", glyph: @image-url("assets/plus.svg"), page: 8 }]: Nav {
@@ -238,9 +261,24 @@ export component Studio inherits Window {
             if root.home && root.picks.length == 0: EmptyState { x: 0px; y: 321px; width: parent.width; glyph: @image-url("assets/disc.svg"); title: "Make it yours"; subtitle: "Play some music to fill your quick picks."; }
             for t[i] in (root.home ? root.picks : []): Tile { x: mod(i,root.columns)*(root.tile-w+14px); y: 321px+floor(i/(1.0*root.columns))*(root.tile-w+64px); width: root.tile-w; title: t.title; subtitle: t.artist; art: t.art; photo: t.cover; has-photo: t.has-cover; clicked => { root.select-track(t.id); } }
             for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+14px); y: root.collection-y+floor(i/(1.0*root.columns))*(root.tile-w+64px); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; clicked => { root.select-collection(c.id); } }
-            if root.collection-grid && root.collections.length == 0: EmptyState { x: 0px; y: root.collection-y; width: parent.width; glyph: root.page == 6 ? @image-url("assets/playlist.svg") : @image-url("assets/disc.svg"); title: root.page == 6 ? "No playlists yet" : "No albums yet"; subtitle: root.page == 6 ? "Create a playlist above to organize your favourite songs." : "Search for music to discover albums."; }
-            if root.page == 7: Primary { x: 0; y: 65px; label: "Play all"; clicked => { root.play-collection(); } }
-            if root.page == 7 && root.playlist-detail: Primary { x: 110px; y: 65px; width: 155px; label: "Save current"; clicked => { root.save-to-playlist(); } visible: root.live; }
+            if root.collection-grid && root.collections.length == 0: EmptyState { x: 0px; y: root.collection-y; width: parent.width; glyph: root.page == 6 ? @image-url("assets/playlist.svg") : @image-url("assets/disc.svg"); title: root.search-page ? "No collections to display" : root.page == 6 ? "No playlists yet" : "No albums yet"; subtitle: root.search-page ? "Enter a search or wait for results." : root.page == 6 ? "Create a playlist above to organize your favourite songs." : "Search for music to discover albums."; }
+            for tab[i] in (root.live && root.search-page ? ["Songs","Albums","Playlists"] : []): Rectangle { x: i*104px; y: 80px; width: 96px; height: 36px; border-radius: 18px; background: (i == 0 && root.page == 1) || (i == 1 && root.page == 9) || (i == 2 && root.page == 10) ? Theme.selection : Theme.panel;
+                Label { x: 0px; y: 0px; width: parent.width; height: parent.height; text: tab; horizontal-alignment: center; }
+                TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.search-kind(i); } }
+            }
+            if root.live && root.page == 4: Rectangle { x: 0px; y: 78px; width: parent.width; height: 35px; background: transparent;
+                Label { x: 0px; y: 0px; width: 150px; height: parent.height; text: "Page \{root.library-page+1} of \{root.library-pages}"; color: Theme.muted; }
+                IconButton { x: 158px; y: 0px; glyph: @image-url("assets/prev.svg"); clicked => { root.library-step(-1); } }
+                IconButton { x: 200px; y: 0px; glyph: @image-url("assets/next.svg"); clicked => { root.library-step(1); } }
+            }
+            if root.page == 7: Primary { x: 0; y: 78px; label: "Play all"; clicked => { root.play-collection(); } }
+            if root.live && root.page == 7 && root.remote-detail: Primary { x: 112px; y: 78px; width: 162px; glyph: root.collection-saved ? @image-url("assets/check.svg") : @image-url("assets/plus.svg"); label: root.collection-saved ? "Unsave" : "Save collection"; clicked => { root.save-collection(); } }
+            if root.live && root.page == 7 && root.playlist-detail: Rectangle { x: 0px; y: 128px; width: parent.width; height: 46px; border-radius: 12px; background: Theme.panel;
+                TextInput { x: 12px; y: 0px; width: parent.width - 112px; height: parent.height; vertical-alignment: center; color: Theme.text; single-line: true; text <=> root.detail-name; accepted => { root.rename-playlist(); } }
+                Primary { x: parent.width - 96px; y: 6px; width: 90px; glyph: @image-url("assets/check.svg"); label: "Save"; clicked => { root.rename-playlist(); } }
+            }
+            if root.live && root.page == 7 && root.playlist-detail: IconButton { x: 276px; y: 78px; glyph: @image-url("assets/close.svg"); clicked => { root.confirm-delete = true; } }
+            if root.page == 7 && root.playlist-detail: Primary { x: 110px; y: 78px; width: 155px; glyph: @image-url("assets/plus.svg"); label: "Save current"; clicked => { root.save-to-playlist(); } visible: root.live; }
             if root.page == 8: Rectangle { x: 0px; y: 80px; width: parent.width; height: 120px; border-radius: 14px; background: Theme.panel;
                 TextInput { x: 14px; y: 14px; width: parent.width - 28px; height: 29px; vertical-alignment: center; color: Theme.text; single-line: true; text <=> root.source-path; accepted => { root.open-source(self.text,true); } }
                 Label { x: 14px; y: 14px; width: parent.width - 28px; height: 29px; color: Theme.dim; text: "Local file path, HTTPS audio URL, or yt:video-id"; visible: root.source-path == ""; }
@@ -254,7 +292,7 @@ export component Studio inherits Window {
             }
             if !root.collection-grid: Label { x: 0px; y: root.song-y - 26px; width: parent.width - 100px; height: 30px; text: root.list-title; font-size: 20px; font-weight: 600; visible: root.page != 7; }
             if !root.collection-grid: Label { x: parent.width - 100px; y: root.song-y - 26px; width: 100px; height: 25px; text: "\{root.songs.length} songs"; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
-            for t[i] in (!root.collection-grid ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*73px; width: parent.width; song: t; number: i+1; selected: t.id == root.current.id; remove-mode: root.page == 2; select => { root.select-track(t.id); } queue-action => { if root.page == 2 { root.remove-track(t.id); } else { root.queue-track(t.id); } } }
+            for t[i] in (!root.collection-grid ? root.songs : []): SongRow { x: 0px; y: root.song-y+i*73px; width: parent.width; song: t; number: i+1; selected: t.id == root.current.id; remove-mode: root.page == 2 || (root.page == 7 && root.playlist-detail); library-actions: root.live; like-action => { root.like-track(t.id); } playlist-action => { root.choose-playlist(t.id); } select => { root.select-track(t.id); } queue-action => { if root.page == 2 { root.remove-track(t.id); } else if root.page == 7 && root.playlist-detail { root.remove-playlist-track(t.id); } else { root.queue-track(t.id); } } }
             if !root.collection-grid && root.songs.length == 0: EmptyState { x: 0px; y: root.song-y+10px; width: parent.width; glyph: @image-url("assets/history.svg"); title: root.home ? "No listening history yet" : "No songs here yet"; subtitle: root.home ? "Your completed or previously played tracks appear here." : "Find music using the search bar."; }
         }
     }
@@ -310,6 +348,19 @@ export component Studio inherits Window {
         IconButton { x: parent.width - 22px - 34px; y: 35px; glyph: @image-url("assets/queue.svg"); active: root.drawer; clicked => { root.drawer = !root.drawer; } }
         if root.width >= 860px: IconButton { x: parent.width - 192px; y: 35px; glyph: @image-url("assets/volume.svg"); clicked => { root.volume = root.volume > 0 ? 0 : 0.72; root.volume-changed(root.volume); } }
         if root.width >= 860px: Range { x: parent.width - 154px; y: 41px; width: 90px; value <=> root.volume; changed(v) => { root.volume-changed(v); } }
+    }
+    if root.playlist-picker || root.confirm-delete: Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: #00000088;
+        TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { root.playlist-picker = false; root.confirm-delete = false; } }
+        Rectangle { x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; width: 360px; height: root.confirm-delete ? 180px : 360px; border-radius: 18px; background: Theme.panel; border-width: 1px; border-color: Theme.line;
+            TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
+            Label { x: 20px; y: 16px; width: parent.width - 68px; height: 32px; text: root.confirm-delete ? "Delete this playlist?" : "Add to playlist"; font-size: 20px; font-weight: 600; }
+            IconButton { x: parent.width - 48px; y: 16px; glyph: @image-url("assets/close.svg"); clicked => { root.playlist-picker = false; root.confirm-delete = false; } }
+            if root.confirm-delete: Label { x: 20px; y: 58px; width: parent.width - 40px; height: 26px; text: "This removes the local collection only."; color: Theme.muted; }
+            if root.confirm-delete: Primary { x: 20px; y: 110px; width: 124px; glyph: @image-url("assets/close.svg"); label: "Delete"; clicked => { root.delete-playlist(); } }
+            if root.playlist-picker: Flickable { x: 16px; y: 64px; width: parent.width - 32px; height: parent.height - 80px; viewport-width: self.width; viewport-height: max(self.height, root.playlist-choices.length*44px);
+                for name[i] in root.playlist-choices: Nav { x: 0px; y: i*44px; width: 328px; label: name; glyph: @image-url("assets/playlist.svg"); clicked => { root.add-to-playlist(i); } }
+            }
+        }
     }
     if root.notice != "": Rectangle { x: (parent.width - 260px)/2; y: parent.height - 150px; width: 260px; height: 34px; background: Theme.selection; border-radius: 12px; Label { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: center; text: root.notice; font-size: 12px; } }
 }
