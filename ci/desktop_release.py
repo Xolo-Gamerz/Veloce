@@ -62,7 +62,26 @@ def run(*command, cwd=ROOT, timeout=1800):
     subprocess.run(command, cwd=cwd, check=True, timeout=timeout)
 
 
+def check_gui_subsystem(app):
+    """Require an AMD64 PE32+ GUI image before promoting the desktop executable."""
+    with app.open("rb") as stream:
+        dos = stream.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise RuntimeError("Missing Windows executable header")
+        stream.seek(struct.unpack_from("<I", dos, 60)[0])
+        header = stream.read(24)
+        if (len(header) != 24 or header[:4] != b"PE\0\0"
+                or struct.unpack_from("<H", header, 4)[0] != 0x8664
+                or struct.unpack_from("<H", header, 20)[0] < 70):
+            raise RuntimeError("Expected a Windows x64 executable")
+        optional = stream.read(70)
+        if (len(optional) != 70 or struct.unpack_from("<H", optional)[0] != 0x20B
+                or struct.unpack_from("<H", optional, 68)[0] != 2):
+            raise RuntimeError("Expected a Windows GUI application")
+
+
 def verify_desktop(app, scratch):
+    check_gui_subsystem(app)
     tone = scratch / "tone.wav"
     write_tone(tone)
     run(app, "--version", cwd=scratch, timeout=10)
