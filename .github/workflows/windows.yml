@@ -3,6 +3,7 @@ name: Windows x64
 on:
   pull_request:
     # Catalog-only experiments should not rebuild the shipped Windows .exe.
+    # UI changes also run the production Slint checks and package the real app.
     paths:
       - 'src/**'
       - '!src/catalog_cache.rs'
@@ -15,6 +16,8 @@ on:
       - 'assets/open-music.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'prototypes/studio-slint/**'
+      - '.github/workflows/studio-prototype.yml'
       - '.github/workflows/windows.yml'
   push:
     branches: [main]
@@ -33,6 +36,10 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
+  studio:
+    name: Production Slint application
+    uses: ./.github/workflows/studio-prototype.yml
+
   lint:
     runs-on: windows-2025
     timeout-minutes: 12
@@ -49,6 +56,7 @@ jobs:
       - run: cargo clippy --locked --features catalog --all-targets -- -D warnings
 
   windows:
+    name: Core engine checks (legacy frontend, not the app download)
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -115,9 +123,8 @@ jobs:
           retention-days: 14
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: veloce.exe
+          name: core-test-binary
           path: target/release/veloce.exe
-          archive: false
           if-no-files-found: error
           retention-days: 14
 
@@ -136,7 +143,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: veloce.exe
+          name: core-test-binary
       - name: Build deterministic resolver helper
         run: |
           rustc --edition=2024 -C opt-level=1 tests/fixtures/resolver_child.rs -o resolver-child.exe
@@ -163,7 +170,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: veloce.exe
+          name: core-test-binary
       - name: Decode a complete real recording via built-in catalog
         run: python ci/profile_open_music.py ./veloce.exe
 
@@ -176,7 +183,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: veloce.exe
+          name: core-test-binary
       - name: Install separate upstream resolver tools
         shell: pwsh
         env:
@@ -208,7 +215,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, lint, integration]
+    needs: [windows, lint, integration, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

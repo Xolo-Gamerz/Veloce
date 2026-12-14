@@ -1,17 +1,7 @@
-name: Studio native prototype
+name: Studio native UI (manual or Windows build)
 
 on:
-  pull_request:
-    paths:
-      - 'prototypes/studio-slint/**'
-      - 'src/playlist.rs'
-      - 'src/session.rs'
-      - 'src/media.rs'
-      - 'src/gui.rs'
-      - 'src/providers/catalog.rs'
-      - 'src/providers/external.rs'
-      - 'src/main.rs'
-      - '.github/workflows/studio-prototype.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -110,7 +100,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $exe studio-smoke studio-fixture.wav
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item $exe veloce-studio.exe
+          Copy-Item $exe veloce.exe
           exit 0
       - name: Test production playlist row drag and persistent order
         working-directory: prototypes/studio-slint
@@ -130,8 +120,8 @@ jobs:
           exit 0
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: veloce-studio.exe
-          path: veloce-studio.exe
+          name: veloce.exe
+          path: veloce.exe
           archive: false
           if-no-files-found: error
       - uses: actions/upload-artifact@v7.0.2
