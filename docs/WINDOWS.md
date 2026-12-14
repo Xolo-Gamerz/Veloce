@@ -40,6 +40,42 @@ The sampler collected 64 readings in 2,024 ms with no partial readings.
 This workload contains no player, search, stream or audio device. It cannot
 establish a desktop memory budget or an improvement over earlier releases.
 
+## Reproduce desktop workloads
+
+Use the same PC, display scale, output device and release configuration for
+each comparison. The following commands accept a staged Windows GUI executable.
+
+~~~powershell
+python ci/profile_desktop.py .\sondle.exe idle --seconds 30
+python ci/profile_desktop.py .\sondle.exe smoke
+python ci/profile_desktop.py .\sondle.exe transition
+~~~
+
+The profiler uses a temporary local data directory and the Slint software
+renderer. It samples the process tree every 50 ms plus sampling time. It reads
+native process user and kernel CPU time across all threads, normalized to the
+logical processor count. That CPU percentage excludes subprocesses. Working
+set and private commit follow the accounting caveats above.
+
+- **Idle** opens the desktop. Leave it untouched through the three-second
+  warm-up and timed interval. Close the test window when prompted.
+- **Smoke** exercises production callbacks, search fixtures, persistence,
+  headless playback and transitions. The window is not presented.
+- **Transition** plays two three-second test tones through the Windows audio
+  device with an intentionally invalid file in between. Set a comfortable
+  listening level first. This checks recovery and playback through an endpoint.
+  It does not prove speaker audibility or measure a visible window.
+
+For reproducible production UI captures, use a new folder and the software
+renderer. The capture uses the embedded catalogue with an isolated empty library.
+It does not request cover art or read your listening history.
+
+~~~powershell
+$env:SLINT_BACKEND = "winit-software"
+$env:SLINT_SCALE_FACTOR = "1"
+.\sondle.exe studio-snapshots .\SondleScreens
+~~~
+
 ## Local portable candidate
 
 Install stable x64 MSVC Rust with rustfmt and Clippy, Visual Studio C++ build
