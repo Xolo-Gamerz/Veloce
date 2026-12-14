@@ -24,6 +24,15 @@ pub struct DirectProvider {
 }
 
 impl DirectProvider {
+    /// Metadata only. Resolving a ticket does not contact the media host.
+    pub fn open_music() -> Result<Self> {
+        Self::from_reader(include_bytes!("../../assets/open-music.json").as_slice())
+    }
+
+    pub fn tracks(&self) -> impl Iterator<Item = &Track> {
+        self.entries.iter().map(|entry| &entry.track)
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_reader(std::fs::File::open(path).map_err(|_| ProviderError::CatalogIo)?)
     }
@@ -174,6 +183,19 @@ mod tests {
 
     fn load(records: Vec<Value>) -> Result<DirectProvider> {
         DirectProvider::from_reader(json!({"version":1,"tracks":records}).to_string().as_bytes())
+    }
+
+    #[test]
+    fn open_music_has_resolvable_https_entries() {
+        let mut catalog = DirectProvider::open_music().unwrap();
+        let ids: Vec<_> = catalog.tracks().map(|track| track.id.clone()).collect();
+        assert!(!ids.is_empty());
+        for id in ids {
+            let ticket = catalog.resolve(&id).unwrap();
+            assert!(ticket.url.starts_with("https://"));
+            assert!(ticket.expires_at.is_none());
+            assert!(ticket.headers.is_empty());
+        }
     }
 
     #[test]
