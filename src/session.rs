@@ -510,8 +510,8 @@ fn run_track_with(
                 }
             }
             if let Some((queue, next)) = lookahead.as_mut() {
-                let transfer_done = may_prefetch
-                    && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
+                let transfer_done =
+                    may_prefetch && transfer.as_ref().is_none_or(|reader| reader.producer_eof());
                 next.update(queue, entry, position, duration, transfer_done);
             }
         },
@@ -861,7 +861,10 @@ impl Lookahead {
             let q = queue.lock().unwrap();
             if !q.accepting
                 || q.list.repeat == Repeat::One
-                || q.list.current.as_ref().is_none_or(|item| &item.entry != current)
+                || q.list
+                    .current
+                    .as_ref()
+                    .is_none_or(|item| &item.entry != current)
             {
                 (None, duration)
             } else {
@@ -882,8 +885,7 @@ impl Lookahead {
             self.next = None;
             self.attempted = None;
         }
-        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000)
-        {
+        if !transfer_done || duration.is_some_and(|total| total.saturating_sub(position) > 15_000) {
             return;
         }
         if let Some(Entry::External(id)) = candidate.as_ref()
@@ -984,7 +986,11 @@ pub fn prefetch_smoke(entries: Vec<Entry>) -> crate::Result<()> {
             PlaybackPhase::Finished => {
                 if snapshot.prefetch_hits != 1
                     || snapshot.skipped != 0
-                    || snapshot.list.history.front().is_none_or(|i| i.entry != last)
+                    || snapshot
+                        .list
+                        .history
+                        .front()
+                        .is_none_or(|i| i.entry != last)
                     || removed.as_ref().is_some_and(|entry| {
                         snapshot.list.history.iter().any(|i| &i.entry == entry)
                     })
