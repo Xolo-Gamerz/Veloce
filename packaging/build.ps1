@@ -50,7 +50,10 @@ try {
     Remove-Item $report
     Write-Host 'installed_console=PASS'
     # Exercise the same no-argument launch used by the Start Menu shortcut.
-    $launcher = Start-Process (Join-Path $dir 'VeloceDesktop.exe') -Wait -PassThru
+    # Start-Process -Wait waits for the entire descendant tree, including the GUI.
+    # Wait only for the short-lived launcher; the player is inspected separately.
+    $launcher = Start-Process (Join-Path $dir 'VeloceDesktop.exe') -PassThru
+    if (!$launcher.WaitForExit(5000)) { $launcher.Kill(); throw 'Desktop launcher did not exit' }
     if ($launcher.ExitCode -ne 0) { throw 'Installed desktop startup failed' }
     $player = $null
     try {
