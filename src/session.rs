@@ -420,7 +420,10 @@ fn play_track(
             state.phase = "playing";
             if first {
                 if control.gui {
-                    eprintln!("audio_decoder_first_pcm_ms={}", started.elapsed().as_millis());
+                    eprintln!(
+                        "audio_decoder_first_pcm_ms={}",
+                        started.elapsed().as_millis()
+                    );
                 }
                 control.emit("session_first_pcm=pass".into(), json!({"event":"first_pcm","track":state.track,"rate":rate,"channels":channels}));
             }
@@ -629,7 +632,10 @@ impl GuiPlayback {
         if list.current.is_none() {
             list.advance(false);
         }
-        let initial = list.current.as_ref().map(|item| (item.entry.clone(), position_ms));
+        let initial = list
+            .current
+            .as_ref()
+            .map(|item| (item.entry.clone(), position_ms));
         let queue = Arc::new(Mutex::new(LiveQueue {
             list: Arc::new(list),
             accepting: true,

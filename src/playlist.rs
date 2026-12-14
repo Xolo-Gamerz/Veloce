@@ -112,7 +112,9 @@ impl Playlist {
     }
 
     #[cfg(studio_frontend)]
-    pub fn current_enrolled(&self) -> bool { self.enrolled }
+    pub fn current_enrolled(&self) -> bool {
+        self.enrolled
+    }
 
     pub fn contains(&self, entry: &Entry) -> bool {
         self.current.as_ref().is_some_and(|i| &i.entry == entry)

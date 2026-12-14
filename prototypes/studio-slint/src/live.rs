@@ -9,6 +9,7 @@ use crate::media::Entry;
 use crate::playlist::{Item, Playlist, Repeat};
 use crate::session::{GuiPlayback, PlaybackCommand, PlaybackPhase, PlaybackSnapshot};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use sha2::Digest;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -120,7 +121,7 @@ struct State {
     snapshot: Option<PlaybackSnapshot>,
     resume_ms: u64,
     last_checkpoint: Instant,
-    checkpoint_bytes: Vec<u8>,
+    checkpoint_digest: Option<[u8;32]>,
     volume: f32,
     ui_zoom: i32,
     results: Vec<Record>,
@@ -169,7 +170,7 @@ impl State {
             std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Veloce").join("library.json"))
         };
         let mut state = Self {
-            list: Playlist::from_entries(entries), playback: None, snapshot: None, resume_ms: 0, last_checkpoint: Instant::now(), checkpoint_bytes: Vec::new(), volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
+            list: Playlist::from_entries(entries), playback: None, snapshot: None, resume_ms: 0, last_checkpoint: Instant::now(), checkpoint_digest: None, volume: 0.8, ui_zoom: if fixture { 100 } else { 120 },
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
@@ -248,10 +249,12 @@ impl State {
         self.resume_ms = if let Some(item) = &self.list.current {
             v["position_ms"].as_u64().unwrap_or(0).min(item.duration_ms.unwrap_or(86_400_000)).min(86_400_000)
         } else { 0 };
-        self.checkpoint_bytes = bytes;
+        self.checkpoint_digest = Some(sha2::Sha256::digest(&bytes).into());
     }
 
     fn position_ms(&self) -> u64 {
+        if self.list.current.is_none() { return 0; }
+        if let Some((target,_)) = self.seek_pending { return target; }
         self.snapshot.as_ref().filter(|s| self.list.current.is_some()
             && s.list.current.as_ref().map(|i| &i.entry) == self.list.current.as_ref().map(|i| &i.entry)
             && s.decoded_ms > 0).map_or(self.resume_ms, |s| s.decoded_ms)
@@ -268,7 +271,8 @@ impl State {
             "enrolled":self.list.current_enrolled(),"shuffle":self.list.shuffle,"repeat":repeat_mode(self.list.repeat)
         }))?;
         if bytes.len() > 16*1024*1024 { return Err("session exceeds storage bound".into()); }
-        if bytes == self.checkpoint_bytes { return Ok(()) }
+        let digest: [u8;32] = sha2::Sha256::digest(&bytes).into();
+        if self.checkpoint_digest == Some(digest) { return Ok(()) }
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let temp = path.with_extension("session-tmp");
         use std::io::Write;
@@ -277,7 +281,7 @@ impl State {
         file.sync_all()?;
         drop(file);
         std::fs::rename(temp,path)?;
-        self.checkpoint_bytes = bytes;
+        self.checkpoint_digest = Some(digest);
         Ok(())
     }
 
@@ -298,7 +302,7 @@ impl State {
         if let Some(playback) = &self.playback {
             if let Some(list) = playback.edit(switch, |list| change.take().unwrap()(list)) {
                 self.list = list;
-                if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; }
+                if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; self.seek_pending = None; }
                 return true;
             }
             // A click racing the end of a session must not be silently lost.
@@ -307,7 +311,7 @@ impl State {
             self.snapshot = None;
         }
         if let Some(change) = change { change(&mut self.list); }
-        if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; }
+        if before.as_ref() != self.list.current.as_ref().map(|i| &i.entry) { self.resume_ms = 0; self.snapshot = None; self.seek_pending = None; }
         true
     }
 
@@ -332,7 +336,7 @@ impl State {
     }
 
     fn command(&mut self, command: PlaybackCommand) {
-        if matches!(command,PlaybackCommand::Next|PlaybackCommand::Previous) { self.resume_ms = 0; self.snapshot = None; }
+        if matches!(command,PlaybackCommand::Next|PlaybackCommand::Previous) { self.resume_ms = 0; self.snapshot = None; self.seek_pending = None; }
         if let Some(playback) = &self.playback {
             playback.command(command);
             self.list = (*playback.snapshot().list).clone();
@@ -362,7 +366,7 @@ impl State {
     fn seek_to(&mut self, target: u64) {
         let target = self.duration().map_or(target, |d| target.min(d));
         if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Seek(target)); self.seek_pending = Some((target,Instant::now())); }
-        else if self.list.current.is_some() { self.resume_ms = target; }
+        else if self.list.current.is_some() { self.resume_ms = target; self.snapshot = None; self.seek_pending = None; }
     }
 
     fn duration(&self) -> Option<u64> {
@@ -1041,7 +1045,7 @@ impl State {
             current.duration = duration;
             ui.set_current(current);
         }
-        if self.seek_pending.is_some_and(|(target, when)| ms.abs_diff(target) < 750 || when.elapsed() > Duration::from_secs(2)) {
+        if self.seek_pending.is_some_and(|(target, when)| self.snapshot.as_ref().is_some_and(|s| s.decoded_ms.abs_diff(target) < 750) || when.elapsed() > Duration::from_secs(2)) {
             self.seek_pending = None;
         }
         if !ui.get_seeking() && self.seek_pending.is_none() {
@@ -1443,6 +1447,53 @@ pub fn transition_smoke(path: OsString, headless: bool) -> crate::Result<()> {
     Ok(())
 }
 
+fn session_restore_smoke(path: &OsString) -> crate::Result<()> {
+    let dir = std::env::temp_dir().join(format!("veloce-session-smoke-{}",std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let items: Vec<Item> = ["AAAAAAAAAAA","BBBBBBBBBBB","CCCCCCCCCCC"].into_iter().map(|id| {
+        let mut item: Item = Entry::External(id.into()).into();
+        item.duration_ms = Some(10_000);
+        item
+    }).collect();
+    let mut s = State::new(Vec::new(),true);
+    s.library_path = Some(dir.join("library.json"));
+    assert!(s.list.play_context(items,0,false));
+    s.list.repeat = Repeat::All;
+    s.list.shuffle = true;
+    s.resume_ms = 1250;
+    s.checkpoint()?;
+    let mut loaded = State::new(Vec::new(),true);
+    loaded.library_path = s.library_path.clone();
+    loaded.load_session();
+    assert_eq!(loaded.position_ms(),1250);
+    assert!(loaded.playback.is_none());
+    assert_eq!(loaded.list.current.as_ref().unwrap().entry,Entry::External("AAAAAAAAAAA".into()));
+    assert_eq!(loaded.list.upcoming[0].entry,Entry::External("BBBBBBBBBBB".into()));
+    assert_eq!(loaded.list.upcoming[1].entry,Entry::External("CCCCCCCCCCC".into()));
+    assert!(loaded.list.current_enrolled() && loaded.list.shuffle && loaded.list.repeat == Repeat::All);
+    loaded.seek_to(1600);
+    loaded.checkpoint()?;
+    s.load_session();
+    assert_eq!(s.position_ms(),1600);
+    let _ = std::fs::remove_dir_all(dir);
+    let playback = GuiPlayback::start_at(Playlist::from_entries(vec![Entry::File(path.clone())]),0.7,true,1250);
+    let start = Instant::now();
+    let mut resumed = false;
+    loop {
+        let snap = playback.snapshot();
+        resumed |= snap.decoded_ms >= 1500 && matches!(snap.phase,PlaybackPhase::Playing);
+        match snap.phase {
+            PlaybackPhase::Finished => { assert!(resumed,"restore seek did not decode at saved position"); break; }
+            PlaybackPhase::Failed(reason) => return Err(format!("resume fixture: {reason}").into()),
+            _ => {}
+        }
+        if start.elapsed() > Duration::from_secs(10) { return Err("resume fixture timed out".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("sidecar_session_restore_and_initial_seek=PASS");
+    Ok(())
+}
+
 pub fn smoke(path: OsString) -> crate::Result<()> {
     use slint::Model;
     let (ui, state) = setup(Vec::new(), true)?;
@@ -1459,6 +1510,16 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     assert_eq!(track.title.as_str(), "Fixture song");
     assert_eq!(ui.get_top_result().title,track.title);
     assert_eq!(state.borrow().recent_searches[0],"fixture");
+    assert!(ui.get_can_expand_search());
+    ui.invoke_search("fixture".into());
+    assert_eq!(ui.get_songs().row_count(),1);
+    assert!(state.borrow().search.is_none());
+    ui.invoke_expand_search();
+    let started = Instant::now();
+    while state.borrow().search.is_some() { state.borrow_mut().poll(&ui); if started.elapsed() > Duration::from_secs(10) { return Err("expanded search timed out".into()); } std::thread::sleep(Duration::from_millis(20)); }
+    assert!(state.borrow().search_expanded);
+    assert!(!ui.get_can_expand_search());
+    println!("sidecar_fast_search_cache_expand=PASS");
     ui.set_query("fixture".into());
     ui.invoke_query_edited("fixture".into());
     let started = Instant::now();
@@ -1730,6 +1791,7 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     println!("sidecar_library_continuous_audio_autoplay=PASS");
     println!("studio_real_catalog_queue_audio=PASS");
     println!("studio_memory={}", crate::windows::snapshot()?);
+    session_restore_smoke(&path)?;
     transition_smoke(path,true)?;
     Ok(())
 }
