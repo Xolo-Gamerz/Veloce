@@ -18,7 +18,7 @@ def check(im,x,y,target,label):
     assert close(actual,target),f"{label} ({x},{y}): expected {target}, got {actual}"
 
 def has(im,box,target,count,label):
-    matches=sum(close(p,target) for p in im.crop(box).getdata())
+    matches=sum(close(p,target) for p in im.crop(box).get_flattened_data())
     assert matches>=count,f"{label}: {matches} pixels; need {count}"
 
 def verify(name,width,height):
