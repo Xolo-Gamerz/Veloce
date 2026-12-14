@@ -44,14 +44,33 @@ try {
     $report = Join-Path $dir 'console-probe.txt'
     $launcher = Start-Process (Join-Path $dir 'VeloceDesktop.exe') -ArgumentList @('desktop-console-probe',"`"$report`"") -Wait -PassThru
     if ($launcher.ExitCode -ne 0) { throw 'Desktop launcher failed' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while (!(Test-Path $report) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
     if (!(Test-Path $report) -or (Get-Content $report -Raw) -ne 'none') { throw 'Desktop child has a console or probe failed' }
     Remove-Item $report
     Write-Host 'installed_console=PASS'
+    # Exercise the same no-argument launch used by the Start Menu shortcut.
+    $launcher = Start-Process (Join-Path $dir 'VeloceDesktop.exe') -Wait -PassThru
+    if ($launcher.ExitCode -ne 0) { throw 'Installed desktop startup failed' }
+    $player = $null
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            $player = Get-Process veloce -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $dir 'veloce.exe') } | Select-Object -First 1
+            if ($player) { $player.Refresh(); if ($player.MainWindowHandle -ne 0) { break } }
+            Start-Sleep -Milliseconds 200
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$player -or $player.MainWindowHandle -eq 0) { throw 'Installed GUI did not open a window' }
+        Write-Host 'installed_gui_window=PASS'
+    } finally {
+        Get-Process veloce -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $dir 'veloce.exe') } | Stop-Process -Force
+    }
     foreach ($tool in @('yt-dlp.exe','qjs.exe')) {
         $toolPath = Join-Path $dir $tool
         for ($i = 0; $i -lt 3; $i++) {
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            & $toolPath --version | Out-Null
+            if ($tool -eq "qjs.exe") { & $toolPath -e "1+1" | Out-Null }
+            else { & $toolPath --version | Out-Null }
             if ($LASTEXITCODE -ne 0) { throw "Dependency timing failed: $tool" }
             $watch.Stop()
             Write-Host "installed_dependency_start_ms tool=$tool attempt=$i elapsed=$($watch.ElapsedMilliseconds)"

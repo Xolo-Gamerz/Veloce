@@ -40,8 +40,11 @@ fn run() -> Result<()> {
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("desktop-console-probe")) {
         #[link(name = "kernel32")]
-        unsafe extern "system" { fn GetConsoleWindow() -> *mut core::ffi::c_void; }
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        }
         let path = args.next().ok_or("missing console probe path")?;
+        // SAFETY: GetConsoleWindow has no arguments and returns a nullable handle.
         let attached = !unsafe { GetConsoleWindow() }.is_null();
         std::fs::write(path, if attached { "attached" } else { "none" })?;
         return Ok(());
