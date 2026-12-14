@@ -105,7 +105,7 @@ component Tile inherits Rectangle {
     hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 export component Studio inherits Window {
-    title: "Veloce — native Studio preview";
+    title: root.live ? "Veloce" : "Veloce — native Studio preview";
     preferred-width: 1240px; preferred-height: 780px;
     min-width: 760px; min-height: 540px;
     background: Theme.bg; default-font-family: "Segoe UI"; default-font-size: 14px;
@@ -122,6 +122,7 @@ export component Studio inherits Window {
     in property <Track> current;
     in property <Track> hero;
     in property <bool> live: false;
+    in property <bool> playlist-detail: false;
     in property <string> status: "";
     in-out property <string> source-path;
     in-out property <string> playlist-name;
@@ -223,7 +224,7 @@ export component Studio inherits Window {
             for c[i] in (root.collection-grid ? root.collections : []): Tile { x: mod(i,root.columns)*(root.tile-w+14px); y: (root.live && root.page == 6 ? 122px : 78px)+floor(i/(1.0*root.columns))*(root.tile-w+54px); width: root.tile-w; title: c.title; subtitle: c.subtitle; art: c.art; photo: c.cover; has-photo: c.has-cover; clicked => { root.select-collection(c.id); } }
             if root.collection-grid && root.collections.length == 0: Label { x: 0px; y: 90px; width: parent.width; height: 25px; text: "No collections yet."; color: Theme.muted; }
             if root.page == 7: Primary { x: 0; y: 65px; label: "Play all"; clicked => { root.play-collection(); } }
-            if root.page == 7: Primary { x: 110px; y: 65px; width: 155px; label: "Save current"; clicked => { root.save-to-playlist(); } visible: root.live; }
+            if root.page == 7 && root.playlist-detail: Primary { x: 110px; y: 65px; width: 155px; label: "Save current"; clicked => { root.save-to-playlist(); } visible: root.live; }
             if root.page == 8: Rectangle { x: 0px; y: 80px; width: parent.width; height: 120px; border-radius: 14px; background: Theme.panel;
                 TextInput { x: 14px; y: 14px; width: parent.width - 28px; height: 29px; color: Theme.text; single-line: true; text <=> root.source-path; accepted => { root.open-source(self.text,true); } }
                 Label { x: 14px; y: 14px; width: parent.width - 28px; height: 29px; color: Theme.dim; text: "Local file path, HTTPS audio URL, or yt:video-id"; visible: root.source-path == ""; }

@@ -1,8 +1,9 @@
 #[cfg(windows)]
 mod gui;
 #[cfg(all(windows, studio_frontend))]
-#[path = "../prototypes/studio-slint/src/live.rs"]
-mod studio;
+mod studio {
+    include!("../prototypes/studio-slint/src/live.rs");
+}
 #[cfg(windows)]
 mod media;
 #[cfg(windows)]
