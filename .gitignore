@@ -1,3 +1,6 @@
 /target/
 /*.log
 /rustypipe_cache.json
+/yt-dlp.exe
+/qjs*.exe
+__pycache__/
