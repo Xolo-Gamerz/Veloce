@@ -127,6 +127,8 @@ struct State {
     remote_pending: Option<(String, String)>,
     detail_status: String,
     library_page: usize,
+    library_filter: String,
+    sort_mode: i32,
     playlist_item: Option<Item>,
     deferred_render: bool,
     autoplay: bool,
@@ -157,7 +159,7 @@ impl State {
             results: Vec::new(), known: VecDeque::new(), likes: Vec::new(), playlists: Vec::new(),
             groups: Vec::new(), detail: None, registry: Vec::new(), artwork: Default::default(),
             saved_collections: Vec::new(), remote_results: Vec::new(), remote_job: None, remote_pending: None,
-            detail_status: String::new(), library_page: 0, playlist_item: None,
+            detail_status: String::new(), library_page: 0, library_filter: String::new(), sort_mode: 0, playlist_item: None,
             deferred_render: false, autoplay: !fixture, autoplay_seen: Vec::new(),
             shelf_groups: Vec::new(), back_pages: Vec::new(), forward_pages: Vec::new(),
             search: None, wanted_query: None, search_status: "Search for songs, artists or albums.".into(),
@@ -457,11 +459,42 @@ impl State {
         self.save(ui);
     }
 
+    fn library_items(&self, page: i32) -> &[Item] {
+        match page {
+            4 => &self.likes,
+            7 => self.detail.as_ref().map_or(&[], |g| g.items.as_slice()),
+            _ => &[],
+        }
+    }
+
+    fn matches_filter(&self, item: &Item) -> bool {
+        self.library_filter.is_empty() || item.title.to_lowercase().contains(&self.library_filter)
+            || item.subtitle.to_lowercase().contains(&self.library_filter)
+    }
+
+    fn library_view(&self, page: i32) -> Vec<Item> {
+        let mut items: Vec<_> = self.library_items(page).iter().filter(|i| self.matches_filter(i)).cloned().collect();
+        match self.sort_mode {
+            1 => items.sort_by_cached_key(|i| i.title.to_lowercase()),
+            2 => items.sort_by_cached_key(|i| (i.subtitle.to_lowercase(), i.title.to_lowercase())),
+            3 => items.sort_by_key(|i| i.duration_ms.unwrap_or(u64::MAX)),
+            _ => {}
+        }
+        items
+    }
+
+    fn reset_view(&mut self, ui: &Studio) {
+        self.library_page = 0;
+        self.library_filter.clear();
+        self.sort_mode = 0;
+        ui.set_library_filter("".into());
+        ui.set_sort_mode(0);
+    }
+
     fn page_count(&self, page: i32) -> usize {
         match page {
             2 | 8 => self.list.upcoming.len().div_ceil(LIBRARY_PAGE),
-            4 => self.likes.len().div_ceil(LIBRARY_PAGE),
-            7 => self.detail.as_ref().map_or(0, |g| g.items.len().div_ceil(LIBRARY_PAGE)),
+            4 | 7 => self.library_items(page).iter().filter(|i| self.matches_filter(i)).count().div_ceil(LIBRARY_PAGE),
             5 => self.saved_collections.iter().filter(|r| r.album).count().div_ceil(COLLECTION_PAGE),
             6 => (self.playlists.len() + self.saved_collections.iter().filter(|r| !r.album).count()).div_ceil(COLLECTION_PAGE),
             _ => 1,
@@ -483,7 +516,7 @@ impl State {
         }
         ui.set_detail_name(g.name.as_str().into());
         self.detail = Some(g);
-        self.library_page = 0;
+        self.reset_view(ui);
         ui.set_page(7);
         ui.invoke_scroll_to_top();
     }
@@ -509,7 +542,7 @@ impl State {
             }
             if forward { self.back_pages.push(current); } else { self.forward_pages.push(current); }
             self.detail = detail;
-            self.library_page = 0;
+            self.reset_view(ui);
             self.remote_pending = None;
             if let Some(g) = &self.detail {
                 ui.set_detail_name(g.name.as_str().into());
@@ -552,15 +585,12 @@ impl State {
     }
 
     fn select_visible(&mut self, ui: &Studio, item: Item) {
-        let items = match ui.get_page() {
-            4 => self.likes.clone(),
-            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.clone()),
-            _ => Vec::new(),
-        };
+        let items = self.library_view(ui.get_page());
         if let Some(index) = items.iter().position(|i| i.entry == item.entry) {
             let shuffle = self.list.shuffle;
             self.play_context(ui, items, index, shuffle);
         } else {
+            self.autoplay_seen.clear();
             self.play_item(item);
             self.save(ui);
         }
@@ -577,6 +607,7 @@ impl State {
 
     fn reorder_visible(&mut self, ui: &Studio, id: i32, delta: i32) {
         let Some(item) = self.item(id) else { return };
+        if matches!(ui.get_page(), 4 | 7) && (self.sort_mode != 0 || !self.library_filter.is_empty()) { return; }
         match ui.get_page() {
             2 | 8 => { self.edit(false, |list| list.move_upcoming(&item.entry, delta)); }
             4 => { if Self::move_saved(&mut self.likes, &item.entry, delta) { self.save(ui); } }
@@ -642,9 +673,8 @@ impl State {
             1 => self.results.iter().map(|r| r.item.clone()).collect(),
             2 | 8 => self.list.upcoming.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
             3 => self.list.history.iter().cloned().collect(),
-            4 => self.likes.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
+            4 | 7 => self.library_view(page).into_iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).collect(),
             0 | 5 | 6 | 9 | 10 | 11 => Vec::new(),
-            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect()),
             _ => self.list.history.iter().cloned().collect(),
         };
         ui.set_songs(self.rows(items, 96));
@@ -710,7 +740,7 @@ impl State {
         ui.set_collection_saved(remote.is_some_and(|r| self.saved_collections.iter().any(|x| x.id == r.id && x.album == r.album)));
         ui.set_library_page(self.library_page as i32);
         ui.set_library_pages(self.page_count(page) as i32);
-        ui.set_song_total(match page { 2 | 8 => self.list.upcoming.len(), 4 => self.likes.len(), 7 => detail_items.len(), 1 => self.results.len(), 3 => self.list.history.len(), _ => 0 } as i32);
+        ui.set_song_total(match page { 2 | 8 => self.list.upcoming.len(), 4 | 7 => self.library_items(page).iter().filter(|i| self.matches_filter(i)).count(), 1 => self.results.len(), 3 => self.list.history.len(), _ => 0 } as i32);
         ui.set_playlist_choices(ModelRc::new(VecModel::from(self.playlists.iter().map(|p| SharedString::from(p.name.as_str())).collect::<Vec<_>>())));
         ui.set_liked(current_item.as_ref().is_some_and(|q| self.likes.iter().any(|i| i.entry == q.entry)));
         ui.set_shuffle(self.list.shuffle);
@@ -818,7 +848,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         }};
     }
     action!(on_navigate, |s,w,page| {
-        if page != w.get_page() { s.remember_page(&w); } w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.library_page = 0; s.remote_pending = None; w.set_playlist_picker(false); w.set_confirm_delete(false); w.set_playlist_form(0); w.set_song_menu(false);
+        if page != w.get_page() { s.remember_page(&w); } w.set_page(page); w.invoke_scroll_to_top(); s.detail = None; s.reset_view(&w); s.remote_pending = None; w.set_playlist_picker(false); w.set_confirm_delete(false); w.set_playlist_form(0); w.set_song_menu(false);
     });
     action!(on_search, |s,w,query| { if !matches!(w.get_page(),1|9|10) { s.remember_page(&w); } s.search(&w, query.to_string()); });
     action!(on_back, |s,w| { s.restore_page(&w,false); });
@@ -844,8 +874,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
     action!(on_select_queued, |s,w,id| { if let Some(item) = s.item(id) { s.play_item(item); s.save(&w); } });
     action!(on_toggle_autoplay, |s,w| { s.autoplay = !s.autoplay; s.autoplay_seen.clear(); s.save(&w); });
     action!(on_clear_queue, |s,w| { s.edit(false, |list| { list.upcoming.clear(); true }); s.autoplay = false; s.save(&w); });
-    action!(on_play_liked, |s,w,shuffle| { let items = s.likes.clone(); s.play_items(&w,items,shuffle); });
-    action!(on_shuffle_collection, |s,w| { if let Some(g) = s.detail.clone() { s.play_items(&w,g.items,true); } });
+    action!(on_play_liked, |s,w,shuffle| { let items = s.library_view(4); s.play_items(&w,items,shuffle); });
+    action!(on_shuffle_collection, |s,w| { let items = s.library_view(7); s.play_items(&w,items,true); });
     action!(on_search_kind, |s,w,kind| {
         w.set_page(match kind { 1 => 9, 2 => 10, _ => 1 });
         s.detail = None;
@@ -854,6 +884,8 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         s.search_status = "Enter a search to find music.".into();
         s.search(&w, w.get_query().to_string());
     });
+    action!(on_filter_library, |s,w,value| { s.library_filter = value.trim().chars().take(128).collect::<String>().to_lowercase(); s.library_page = 0; });
+    action!(on_cycle_sort, |s,w| { s.sort_mode = (s.sort_mode+1)%4; w.set_sort_mode(s.sort_mode); s.library_page = 0; });
     action!(on_library_step, |s,w,step| {
         s.library_page = (s.library_page as i32 + step).clamp(0, (s.page_count(w.get_page()) - 1) as i32) as usize;
         w.invoke_scroll_to_top();
@@ -896,6 +928,20 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
         if let Some(g) = usize::try_from(id).ok().and_then(|i| s.groups.get(i)).cloned() {
             s.open_group(&w,g);
         }
+    });
+    action!(on_copy_collection, |s,w| {
+        if let Some(g) = s.detail.clone() && g.remote.is_some() && !g.items.is_empty() {
+            if s.playlists.len() >= MAX_PLAYLISTS { s.notice(&w, "Playlist limit reached"); }
+            else {
+                let stem: String = g.name.chars().take(46).collect();
+                let mut name = format!("{stem} · copy");
+                let mut n = 2;
+                while s.playlists.iter().any(|p| p.name == name) { name = format!("{stem} · copy {n}"); n += 1; }
+                s.playlists.push(SavedList { name, description: format!("Local copy of {}",g.name).chars().take(256).collect(), items: g.items });
+                if let Some(local) = s.local_group(s.playlists.len()-1) { s.open_group(&w,local); }
+                s.save(&w);
+            }
+        } else { s.notice(&w, "Load the collection before making a copy"); }
     });
     action!(on_save_collection, |s,w| {
         if let Some(r) = s.detail.as_ref().and_then(|g| g.remote.clone()) {
@@ -965,9 +1011,7 @@ fn bind(ui: &Studio, state: &Rc<RefCell<State>>) {
             s.add_to_playlist(&w, index, item);
         }
     });
-    action!(on_play_collection, |s,w| {
-        if let Some(g) = s.detail.clone() { s.play_items(&w,g.items,false); }
-    });
+    action!(on_play_collection, |s,w| { let items = s.library_view(7); s.play_items(&w,items,false); });
     action!(on_open_source, |s,w,value,play| {
         let source: String = value.trim().chars().take(8192).collect();
         if !source.is_empty() {
@@ -1123,6 +1167,41 @@ pub fn smoke(path: OsString) -> crate::Result<()> {
     ui.invoke_delete_playlist();
     assert_eq!(ui.get_collections().row_count(), 1);
     println!("studio_library_roundtrip=PASS");
+    {
+        let mut data: Vec<Item> = (0..90).map(|i| Entry::External(format!("{i:011}")).into()).collect();
+        let moved = data[75].entry.clone();
+        assert!(State::move_saved(&mut data,&moved,-70));
+        assert_eq!(data[5].entry,moved);
+        let mut s = state.borrow_mut();
+        s.likes = data;
+        s.render(&ui);
+    }
+    ui.invoke_navigate(4);
+    assert_eq!(ui.get_library_pages(),3);
+    let first = ui.get_songs().row_data(0).unwrap().id;
+    ui.invoke_reorder_track(first, 80);
+    assert_eq!(state.borrow().likes[80].entry, Entry::External("00000000000".into()));
+    ui.invoke_filter_library("no-match".into());
+    assert_eq!(ui.get_songs().row_count(),0);
+    ui.invoke_filter_library("".into());
+    assert_eq!(ui.get_songs().row_count(),40);
+    ui.invoke_cycle_sort();
+    assert_eq!(ui.get_sort_mode(),1);
+    {
+        let path = std::env::temp_dir().join(format!("veloce-order-smoke-{}.json", std::process::id()));
+        let mut s = state.borrow_mut();
+        s.library_path = Some(path.clone());
+        s.save_library()?;
+        s.library_path = None;
+        let mut loaded = State::new(Vec::new(), true);
+        loaded.library_path = Some(path.clone());
+        loaded.load_library();
+        assert_eq!(loaded.likes.len(), 90);
+        assert_eq!(loaded.likes[80].entry, Entry::External("00000000000".into()));
+        let _ = std::fs::remove_file(path);
+        s.likes.clear();
+    }
+    println!("sidecar_library_order_filter_pages=PASS");
     ui.invoke_navigate(1);
     ui.invoke_search("fixture".into());
     let started = Instant::now();

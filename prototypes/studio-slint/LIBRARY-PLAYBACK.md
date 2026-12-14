@@ -15,3 +15,5 @@ toggleable from On Deck and uses known or liked tracks not in recent history, no
 a recommendation API. Clear queue disables autoplay to honor the explicit stop intent.
 JSON storage remains bounded at 16 MiB, 1024 likes and tracks per local playlist.
 No audio caching changes, no new rendering framework.
+
+Library track views filter by title/artist and sort by title, artist or duration without changing saved manual order. Dragging is disabled in sorted or filtered views. Public collections can be copied into editable local mixes; menu actions move tracks across page boundaries. Custom artwork remains a separate feature.

@@ -162,6 +162,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     bind!(on_clear_queue, |s,w| { s.queue.clear(); });
     bind!(on_select_queued, |s,w,id| { s.select(id); reset_position(&w); });
     bind!(on_toggle_autoplay, |s,w| { w.set_autoplay(!w.get_autoplay()); });
+    bind!(on_cycle_sort, |s,w| { w.set_sort_mode((w.get_sort_mode()+1)%4); });
+    bind!(on_filter_library, |s,w,value| { w.set_library_filter(value); });
     bind!(on_reorder_track, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) { let j = (i as i64 + i64::from(step)).clamp(0,s.queue.len() as i64 - 1) as usize; let item = s.queue.remove(i); s.queue.insert(j,item); } });
     bind!(on_move_queue, |s,w,id,step| { if let Some(i) = s.queue.iter().position(|x| *x == id) && let Some(j) = i.checked_add_signed(step.signum() as isize) && j < s.queue.len() { s.queue.swap(i,j); } });
     bind!(on_search, |s,w,q| { w.set_query(q); w.set_page(1); w.invoke_scroll_to_top(); s.detail = None; });
