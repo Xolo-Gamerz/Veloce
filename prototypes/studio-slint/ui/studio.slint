@@ -242,7 +242,7 @@ export component Studio inherits Window {
     in-out property <int> ui-zoom <=> Theme.ui-zoom;
     out property <length> layout-rail-width: root.rail-w;
     out property <length> layout-song-x: root.rail-w + (root.main-w - root.content-w)/2;
-    out property <length> layout-song-top: (80px * Theme.ui-scale) + root.song-y + main-scroll.viewport-y;
+    out property <length> layout-song-top: (80px * Theme.ui-scale) + root.song-y + main-scroll.content-y;
     out property <length> layout-song-pitch: (65px * Theme.ui-scale);
     out property <length> layout-song-height: (62px * Theme.ui-scale);
     out property <bool> search-focused: input.has-focus;
@@ -386,7 +386,7 @@ export component Studio inherits Window {
         else if root.song-menu { root.song-menu = false; }
         root.dismiss-search();
     }
-    public function scroll-to-top() { main-scroll.viewport-y = 0px; }
+    public function scroll-to-top() { main-scroll.content-y = 0px; }
     public function new-mix() { if root.live { root.playlist-name = ""; root.playlist-description = ""; root.playlist-form = 1; } else { root.create-playlist(); } }
     property <bool> compact: self.width < (760px * Theme.ui-scale);
     property <length> rail-w: compact ? (62px * Theme.ui-scale) : self.width <= (900px * Theme.ui-scale) ? (186px * Theme.ui-scale) : (210px * Theme.ui-scale);
@@ -506,7 +506,7 @@ export component Studio inherits Window {
     }
     Rectangle { x: 0px; y: (58px * Theme.ui-scale); width: root.rail-w; height: root.body-h; background: Theme.rail;
         Rectangle { x: parent.width - (1px * Theme.ui-scale); y: 0px; width: (1px * Theme.ui-scale); height: parent.height; background: Theme.line; }
-        Flickable { x: 0px; y: 0px; width: parent.width; height: parent.height; viewport-width: self.width; viewport-height: max(self.height,root.session-y+(195px * Theme.ui-scale));
+        Flickable { x: 0px; y: 0px; width: parent.width; height: parent.height; content-width: self.width; content-height: max(self.height,root.session-y+(195px * Theme.ui-scale));
             Rectangle { x: 0px; y: 0px; width: root.rail-w; height: max(root.body-h,root.session-y+(195px * Theme.ui-scale)); background: transparent;
                 Kicker { x: (21px * Theme.ui-scale); y: (13px * Theme.ui-scale); width: parent.width - (36px * Theme.ui-scale); height: (15px * Theme.ui-scale); text: "LISTEN"; font-size: (11px * Theme.ui-scale); visible: !root.compact; }
                 for n[i] in [{label:"Home",glyph:@image-url("assets/home.svg"),page:0},{label:"Explore",glyph:@image-url("assets/search.svg"),page:1},{label:"Focus mode",glyph:@image-url("assets/expand.svg"),page:11}]: Nav {
@@ -536,9 +536,9 @@ export component Studio inherits Window {
     }
     // Main scroll viewport. No footer overlap.
     main-scroll := Flickable { x: root.rail-w; y: (58px * Theme.ui-scale); width: root.main-w; height: root.body-h; mouse-drag-pan-enabled: false;
-        viewport-width: self.width;
-        viewport-height: max(self.height, root.home ? root.home-height : root.page == 11 ? (470px * Theme.ui-scale) : root.collection-grid ? root.collection-y+max((78px * Theme.ui-scale),root.grid-h)+(52px * Theme.ui-scale) : root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(62px * Theme.ui-scale));
-        Rectangle { x: (root.main-w - root.content-w)/2; y: (22px * Theme.ui-scale); width: root.content-w; height: main-scroll.viewport-height - (22px * Theme.ui-scale); background: transparent;
+        content-width: self.width;
+        content-height: max(self.height, root.home ? root.home-height : root.page == 11 ? (470px * Theme.ui-scale) : root.collection-grid ? root.collection-y+max((78px * Theme.ui-scale),root.grid-h)+(52px * Theme.ui-scale) : root.song-y+max((78px * Theme.ui-scale),root.songs.length*(65px * Theme.ui-scale))+(62px * Theme.ui-scale));
+        Rectangle { x: (root.main-w - root.content-w)/2; y: (22px * Theme.ui-scale); width: root.content-w; height: main-scroll.content-height - (22px * Theme.ui-scale); background: transparent;
             if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: 0px; width: parent.width; height: (46px * Theme.ui-scale); text: root.heading; font-size: (32px * Theme.ui-scale); font-weight: 680; }
             if !root.home && root.page != 4 && root.page != 7 && root.page != 11: Label { x: 0px; y: (47px * Theme.ui-scale); width: parent.width; height: (24px * Theme.ui-scale); text: root.description; font-size: (13px * Theme.ui-scale); color: Theme.muted; }
             if root.home: Kicker { x: 0px; y: 0px; width: parent.width; height: (16px * Theme.ui-scale); text: "HOME"; }
@@ -694,7 +694,7 @@ export component Studio inherits Window {
                 drawer-tab-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; mouse-cursor: pointer; clicked => { root.set-history(i == 1); } }
             }
         }
-        Flickable { x: (13px * Theme.ui-scale); y: (222px * Theme.ui-scale); width: parent.width - (26px * Theme.ui-scale); mouse-drag-pan-enabled: false; height: max(0px,parent.height - (root.queue-count > 32 && !root.history-tab ? (306px * Theme.ui-scale) : (286px * Theme.ui-scale))); viewport-width: self.width; viewport-height: max(self.height,root.drawer-songs.length*(49px * Theme.ui-scale));
+        Flickable { x: (13px * Theme.ui-scale); y: (222px * Theme.ui-scale); width: parent.width - (26px * Theme.ui-scale); mouse-drag-pan-enabled: false; height: max(0px,parent.height - (root.queue-count > 32 && !root.history-tab ? (306px * Theme.ui-scale) : (286px * Theme.ui-scale))); content-width: self.width; content-height: max(self.height,root.drawer-songs.length*(49px * Theme.ui-scale));
             for t[i] in root.drawer-songs: Rectangle { x: 0px; y: i*(49px * Theme.ui-scale); width: (252px * Theme.ui-scale); height: (49px * Theme.ui-scale); border-radius: (6px * Theme.ui-scale); background: drawer-row-hit.has-hover ? Theme.panel : transparent;
                 if root.live && !root.history-tab: DragGrip { x: 0px; y: (4px * Theme.ui-scale); width: (20px * Theme.ui-scale); height: parent.height - (8px * Theme.ui-scale); pitch: (49px * Theme.ui-scale); number: i+1; started => { root.reordering = true; } dropped(delta) => { root.reordering = false; root.move-queue(t.id,delta); } }
                 if !root.live || root.history-tab: Kicker { x: 0px; y: 0px; width: (19px * Theme.ui-scale); height: parent.height; text: "\{i+1}"; font-size: (10px * Theme.ui-scale); }
@@ -757,7 +757,7 @@ export component Studio inherits Window {
             Label { x: (68px * Theme.ui-scale); y: (12px * Theme.ui-scale); width: (202px * Theme.ui-scale); height: (24px * Theme.ui-scale); text: root.menu-track.title; font-weight: 600; }
             Label { x: (68px * Theme.ui-scale); y: (36px * Theme.ui-scale); width: (202px * Theme.ui-scale); height: (20px * Theme.ui-scale); text: root.menu-track.artist; color: Theme.muted; font-size: (12px * Theme.ui-scale); }
             IconButton { label: "Close song menu"; x: (278px * Theme.ui-scale); y: (14px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.song-menu = false; } }
-            Flickable { x: 0px; y: (68px * Theme.ui-scale); width: parent.width; height: parent.height - (77px * Theme.ui-scale); viewport-width: self.width; viewport-height: (440px * Theme.ui-scale);
+            Flickable { x: 0px; y: (68px * Theme.ui-scale); width: parent.width; height: parent.height - (77px * Theme.ui-scale); content-width: self.width; content-height: (440px * Theme.ui-scale);
             for n[i] in [{label:"Play now",glyph:@image-url("assets/play.svg"),action:0},{label:"Play next",glyph:@image-url("assets/next.svg"),action:1},{label:"Add to queue",glyph:@image-url("assets/queue.svg"),action:2},{label:"Add to playlist",glyph:@image-url("assets/playlist.svg"),action:3},{label:root.menu-track.liked ? "Unlike" : "Like song",glyph:@image-url("assets/heart.svg"),action:4},{label:"Move up",glyph:@image-url("assets/up.svg"),action:5},{label:"Move down",glyph:@image-url("assets/down.svg"),action:6},{label:!root.menu-from-queue && root.playlist-detail && root.page == 7 ? "Remove from playlist" : "Remove from queue",glyph:@image-url("assets/trash.svg"),action:7},{label:"Move to start",glyph:@image-url("assets/up.svg"),action:8},{label:"Move to end",glyph:@image-url("assets/down.svg"),action:9},{label:"Open album",glyph:@image-url("assets/disc.svg"),action:10}]: Nav {
                 x: (9px * Theme.ui-scale); y: i*(40px * Theme.ui-scale); width: parent.width - (18px * Theme.ui-scale); label: n.label; glyph: n.glyph; clicked => {
                     root.song-menu = false;
@@ -828,7 +828,7 @@ export component Studio inherits Window {
             IconButton { label: "Close playlist dialog"; x: parent.width - (48px * Theme.ui-scale); y: (16px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); clicked => { root.playlist-picker = false; root.confirm-delete = false; } }
             if root.confirm-delete: Label { x: (20px * Theme.ui-scale); y: (58px * Theme.ui-scale); width: parent.width - (40px * Theme.ui-scale); height: (26px * Theme.ui-scale); text: "This removes the local collection only."; color: Theme.muted; }
             if root.confirm-delete: Primary { x: (20px * Theme.ui-scale); y: (110px * Theme.ui-scale); width: (124px * Theme.ui-scale); glyph: @image-url("assets/close.svg"); label: "Delete"; clicked => { root.delete-playlist(); } }
-            if root.playlist-picker: Flickable { x: (16px * Theme.ui-scale); y: (64px * Theme.ui-scale); width: parent.width - (32px * Theme.ui-scale); height: parent.height - (80px * Theme.ui-scale); viewport-width: self.width; viewport-height: max(self.height, root.playlist-choices.length*(44px * Theme.ui-scale));
+            if root.playlist-picker: Flickable { x: (16px * Theme.ui-scale); y: (64px * Theme.ui-scale); width: parent.width - (32px * Theme.ui-scale); height: parent.height - (80px * Theme.ui-scale); content-width: self.width; content-height: max(self.height, root.playlist-choices.length*(44px * Theme.ui-scale));
                 for name[i] in root.playlist-choices: Nav { x: 0px; y: i*(44px * Theme.ui-scale); width: (328px * Theme.ui-scale); label: name; glyph: @image-url("assets/playlist.svg"); clicked => { root.add-to-playlist(i); } }
             }
         }
