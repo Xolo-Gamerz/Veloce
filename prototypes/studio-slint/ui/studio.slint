@@ -334,6 +334,8 @@ export component Studio inherits Window {
     callback cycle-repeat();
     callback volume-changed(float);
     callback open-source(string, bool);
+    callback browse-audio();
+    in-out property <bool> choosing-audio: false;
     callback save-to-playlist();
     callback search-kind(int);
     callback expand-search();
@@ -423,7 +425,13 @@ export component Studio inherits Window {
             } else if event.modifiers.control {
                 if event.text == Key.RightArrow { if !event.repeat { root.next-track(); } accept }
                 else if event.text == Key.LeftArrow { if !event.repeat { root.previous-track(); } accept }
-                else if event.text == "o" || event.text == "O" { if !event.repeat { root.navigate(8); } accept }
+                else if event.text == "o" || event.text == "O" {
+                    if !event.repeat {
+                        if root.live && root.page == 8 { root.browse-audio(); }
+                        else { root.navigate(8); }
+                    }
+                    accept
+                }
                 else if event.text == "n" || event.text == "N" { if !event.repeat { root.new-mix(); } accept }
                 else if event.text == "j" || event.text == "J" { if !event.repeat { root.drawer = !root.drawer; } accept }
                 else { reject }
@@ -647,7 +655,13 @@ export component Studio inherits Window {
                     border-color: source-path-field.has-focus ? Theme.accent : Theme.line;
                 }
                 source-path-field := TextInput { accessible-role: text-input; accessible-label: "Audio file path or URL"; x: (14px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: parent.width - (28px * Theme.ui-scale); height: (29px * Theme.ui-scale); vertical-alignment: center; color: Theme.text; single-line: true; text <=> root.source-path; accepted => { root.open-source(self.text,true); } }
-                Label { x: (14px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: parent.width - (28px * Theme.ui-scale); height: (29px * Theme.ui-scale); color: Theme.dim; text: "Local file path, HTTPS audio URL, or yt:video-id"; visible: root.source-path == ""; }
+                Label { x: (14px * Theme.ui-scale); y: (14px * Theme.ui-scale); width: parent.width - (28px * Theme.ui-scale); height: (29px * Theme.ui-scale); color: Theme.dim; text: "File path, HTTPS audio URL, or yt:video-id"; visible: root.source-path == ""; }
+                if root.live: Nav {
+                    x: parent.width - (126px * Theme.ui-scale); y: (58px * Theme.ui-scale);
+                    width: (116px * Theme.ui-scale); glyph: @image-url("assets/folder.svg");
+                    label: root.choosing-audio ? "Choosing…" : "Browse…";
+                    clicked => { root.browse-audio(); }
+                }
                 Primary { x: (14px * Theme.ui-scale); y: (57px * Theme.ui-scale); width: (116px * Theme.ui-scale); label: "Play now"; clicked => { root.open-source(root.source-path,true); } }
                 Primary { x: (140px * Theme.ui-scale); y: (57px * Theme.ui-scale); width: (148px * Theme.ui-scale); glyph: @image-url("assets/plus.svg"); label: "Add to queue"; clicked => { root.open-source(root.source-path,false); } }
             }
