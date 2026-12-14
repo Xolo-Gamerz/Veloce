@@ -188,6 +188,17 @@ impl Completion {
     }
 }
 
+pub fn prepare_recovered(pipe: RecoveringAudio, attach: impl Fn(Cancel)) -> Prepared {
+    let reader = pipe.reader();
+    attach(Cancel::Recovered(reader.clone(), pipe.recovery_flag()));
+    Prepared {
+        reader: Box::new(reader),
+        byte_len: None,
+        hint: Some("m4a"),
+        completion: Completion::Recovered(pipe),
+    }
+}
+
 pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Result<Prepared> {
     let token = Cancellation::default();
     attach(Cancel::Token(token.clone()));
@@ -224,14 +235,7 @@ pub fn open(entry: &Entry, recover: bool, attach: impl Fn(Cancel)) -> crate::Res
         }
         Entry::External(id) if recover => {
             let pipe = RecoveringAudio::open_for_engine(id)?;
-            let reader = pipe.reader();
-            attach(Cancel::Recovered(reader.clone(), pipe.recovery_flag()));
-            Ok(Prepared {
-                reader: Box::new(reader),
-                byte_len: None,
-                hint: Some("m4a"),
-                completion: Completion::Recovered(pipe),
-            })
+            Ok(prepare_recovered(pipe, attach))
         }
         Entry::External(id) => {
             let pipe = YtDlpCliResolver::from_env().stream_authorized_audio(id)?;
