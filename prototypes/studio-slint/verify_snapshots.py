@@ -47,6 +47,12 @@ def verify(name, width, height):
     if name in ("home","narrow"):
         # First cover inside the hero; look for the fixture's opaque disc center.
         has_color(im,(rail+44,160,rail+186,302),(231,221,253),20,f"{name} hero artwork")
+    # Text may be entirely clipped if a fixed box is shorter than the font's
+    # actual line height. Check the real foreground pixels, not just geometry.
+    if name == "home":
+        has_color(im, (230, 572, 393, 596), (243,241,248), 8, "quick-pick title")
+    if name != "narrow":
+        has_color(im, (1013, 532, 1190, 555), (243,241,248), 8, f"{name} queue title")
     print(f"studio_render={name}:PASS")
 
 for spec in (("home",1240,780),("search",1240,780),("albums",1240,780),("playlists",1240,780),("narrow",820,600)):

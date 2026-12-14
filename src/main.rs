@@ -63,7 +63,10 @@ fn run() -> Result<()> {
     }
     #[cfg(windows)]
     if command.as_deref() == Some(OsStr::new("gui-legacy")) {
-        let entries = args.take(32).map(media::Entry::parse).collect::<Result<Vec<_>>>()?;
+        let entries = args
+            .take(32)
+            .map(media::Entry::parse)
+            .collect::<Result<Vec<_>>>()?;
         return gui::run(entries, false);
     }
     #[cfg(windows)]

@@ -239,7 +239,8 @@ impl State {
     }
 
     fn duration(&self) -> Option<u64> {
-        self.snapshot.as_ref().and_then(|s| s.duration_ms)
+        self.list.current.as_ref()?;
+        self.snapshot.as_ref().filter(|s| s.list.current.as_ref().map(|i| &i.entry) == self.list.current.as_ref().map(|i| &i.entry)).and_then(|s| s.duration_ms)
             .filter(|n| *n > 0)
             .or_else(|| self.list.current.as_ref().and_then(|i| i.duration_ms))
     }
@@ -411,7 +412,7 @@ impl State {
         ui.set_status(status.into());
         ui.set_playing(self.playback.is_some() && !matches!(phase, Some(PlaybackPhase::Paused | PlaybackPhase::Failed(_) | PlaybackPhase::Finished)));
         let total = self.duration().unwrap_or(0);
-        let ms = self.snapshot.as_ref().map_or(0, |s| s.decoded_ms);
+        let ms = self.snapshot.as_ref().filter(|s| s.list.current.as_ref().map(|i| &i.entry) == self.list.current.as_ref().map(|i| &i.entry) && self.list.current.is_some()).map_or(0, |s| s.decoded_ms);
         let mut current = ui.get_current();
         let duration = if total > 0 { clock(total) } else { "—".into() };
         if current.duration != duration {
