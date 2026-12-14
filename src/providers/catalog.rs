@@ -93,7 +93,13 @@ pub fn encode(result: Result<Vec<Song>>, peak_ws: Option<u64>, elapsed_ms: u128)
 }
 
 pub fn encode_collection_tracks(result: Result<Vec<Song>>) -> String {
-    encode_bounded(result, None, 0, MAX_COLLECTION_TRACKS, MAX_COLLECTION_WIRE_BYTES)
+    encode_bounded(
+        result,
+        None,
+        0,
+        MAX_COLLECTION_TRACKS,
+        MAX_COLLECTION_WIRE_BYTES,
+    )
 }
 
 fn encode_bounded(
@@ -460,7 +466,10 @@ pub fn collection_tracks(id: &str, album: bool) -> Result<Vec<Song>> {
                 q.music_album(id).await?.tracks
             } else {
                 let mut playlist = q.music_playlist(id).await?;
-                playlist.tracks.extend_limit(&q, MAX_COLLECTION_TRACKS).await?;
+                playlist
+                    .tracks
+                    .extend_limit(&q, MAX_COLLECTION_TRACKS)
+                    .await?;
                 playlist.tracks.items
             };
             Ok::<_, rustypipe::error::Error>(project_bounded(tracks, MAX_COLLECTION_TRACKS))
@@ -507,7 +516,10 @@ mod tests {
             })
             .collect();
         let wire = encode_collection_tracks(Ok(tracks.clone()));
-        assert_eq!(decode_collection_tracks(wire.as_bytes()).unwrap().songs, tracks);
+        assert_eq!(
+            decode_collection_tracks(wire.as_bytes()).unwrap().songs,
+            tracks
+        );
         assert!(decode(wire.as_bytes()).is_err());
     }
 

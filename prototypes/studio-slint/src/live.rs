@@ -235,6 +235,7 @@ impl State {
         if self.playback.is_some() { return; }
         if self.list.current.is_none() { self.list.advance(false); }
         if self.list.current.is_none() { return; }
+        if let Some(item) = &self.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 4096 { self.autoplay_seen.push(item.entry.clone()); }
         self.playback = Some(GuiPlayback::start(self.list.clone(), self.volume, self.fixture));
         self.snapshot = None;
         self.seek_pending = None;
@@ -488,13 +489,17 @@ impl State {
     }
 
     fn remember_page(&mut self, ui: &Studio) {
-        self.back_pages.push((ui.get_page(), self.detail.clone()));
+        let mut detail = self.detail.clone();
+        if let Some(g) = &mut detail { g.items.clear(); }
+        self.back_pages.push((ui.get_page(), detail));
         if self.back_pages.len() > 24 { self.back_pages.remove(0); }
         self.forward_pages.clear();
     }
 
     fn restore_page(&mut self, ui: &Studio, forward: bool) {
-        let current = (ui.get_page(), self.detail.clone());
+        let mut old_detail = self.detail.clone();
+        if let Some(g) = &mut old_detail { g.items.clear(); }
+        let current = (ui.get_page(), old_detail);
         let target = if forward { self.forward_pages.pop() } else { self.back_pages.pop() };
         if let Some((mut page, mut detail)) = target {
             if let Some(g) = &detail && g.saved.is_some() {
@@ -524,7 +529,13 @@ impl State {
     }
 
     fn play_items(&mut self, ui: &Studio, items: Vec<Item>, shuffle: bool) {
-        self.play_context(ui, items, 0, shuffle);
+        if items.is_empty() { return; }
+        self.autoplay_seen.clear();
+        if self.edit(true, |list| list.play_all(items, shuffle)) {
+            if let Some(playback) = &self.playback { playback.command(PlaybackCommand::Resume); }
+            self.start();
+            self.save(ui);
+        }
     }
 
     fn play_context(&mut self, ui: &Studio, items: Vec<Item>, index: usize, shuffle: bool) {
@@ -543,7 +554,7 @@ impl State {
     fn select_visible(&mut self, ui: &Studio, item: Item) {
         let items = match ui.get_page() {
             4 => self.likes.clone(),
-            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect()),
+            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.clone()),
             _ => Vec::new(),
         };
         if let Some(index) = items.iter().position(|i| i.entry == item.entry) {
@@ -589,9 +600,7 @@ impl State {
             .cloned();
         if let Some(item) = candidate {
             self.autoplay_seen.push(item.entry.clone());
-            if self.autoplay_seen.len() <= MAX_LIKES + MAX_KNOWN {
-                self.play_item(item);
-            }
+            if self.autoplay_seen.len() <= 4096 { self.play_item(item); }
         }
     }
 
@@ -635,7 +644,7 @@ impl State {
             3 => self.list.history.iter().cloned().collect(),
             4 => self.likes.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect(),
             0 | 5 | 6 | 9 | 10 | 11 => Vec::new(),
-            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.clone()),
+            7 => self.detail.as_ref().map_or_else(Vec::new, |g| g.items.iter().skip(self.library_page * LIBRARY_PAGE).take(LIBRARY_PAGE).cloned().collect()),
             _ => self.list.history.iter().cloned().collect(),
         };
         ui.set_songs(self.rows(items, 96));
@@ -749,6 +758,7 @@ impl State {
             dirty |= !same_list(&self.list, &snapshot.list);
             if self.list.current.as_ref().map(|i| &i.entry) != snapshot.list.current.as_ref().map(|i| &i.entry) {
                 self.seek_pending = None;
+                if let Some(item) = &snapshot.list.current && !self.autoplay_seen.contains(&item.entry) && self.autoplay_seen.len() < 4096 { self.autoplay_seen.push(item.entry.clone()); }
             }
             let history_changed = !same_items(&self.list.history, &snapshot.list.history);
             self.list = snapshot.list.clone();

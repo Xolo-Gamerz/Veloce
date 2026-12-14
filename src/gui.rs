@@ -299,7 +299,7 @@ impl Desktop {
     fn add(&mut self, item: Queued) {
         let mut added = false;
         if self.edit_list(false, |list| {
-            added = list.add(item);
+            added = list.upcoming.len() < crate::playlist::LIMIT && list.add(item);
             added
         }) {
             self.notice = if added {

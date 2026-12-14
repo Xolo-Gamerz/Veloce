@@ -165,12 +165,16 @@ impl Playlist {
         }
     }
 
+    fn random_index(&mut self, len: usize) -> usize {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng % len.max(1) as u64) as usize
+    }
+
     fn shuffle_upcoming(&mut self) {
         for i in (1..self.upcoming.len()).rev() {
-            self.rng ^= self.rng << 13;
-            self.rng ^= self.rng >> 7;
-            self.rng ^= self.rng << 17;
-            let j = (self.rng % (i as u64 + 1)) as usize;
+            let j = self.random_index(i + 1);
             self.upcoming.swap(i, j);
         }
     }
@@ -185,8 +189,11 @@ impl Playlist {
         let switched = self.play_now(first);
         self.enrolled = true;
         let include_prefix = shuffle || self.repeat == Repeat::All;
-        for (i, item) in items.into_iter().enumerate() {
-            if i > start || (i < start && include_prefix) {
+        for item in items.iter().skip(start + 1).cloned() {
+            self.add(item);
+        }
+        if include_prefix {
+            for item in items.into_iter().take(start) {
                 self.add(item);
             }
         }
@@ -197,14 +204,22 @@ impl Playlist {
         switched
     }
 
+    pub fn play_all(&mut self, items: Vec<Item>, shuffle: bool) -> bool {
+        let start = if shuffle {
+            self.random_index(items.len())
+        } else {
+            0
+        };
+        self.play_context(items, start, shuffle)
+    }
+
     /// Move an existing item by an arbitrary signed offset, preserving all
     /// intervening items and never touching the current track.
     pub fn move_upcoming(&mut self, entry: &Entry, delta: i32) -> bool {
         let Some(from) = self.upcoming.iter().position(|i| &i.entry == entry) else {
             return false;
         };
-        let to = (from as i64 + i64::from(delta))
-            .clamp(0, self.upcoming.len() as i64 - 1) as usize;
+        let to = (from as i64 + i64::from(delta)).clamp(0, self.upcoming.len() as i64 - 1) as usize;
         if from == to {
             return false;
         }
@@ -340,6 +355,18 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 89);
+    }
+
+    #[test]
+    fn repeat_all_context_wraps_after_the_end() {
+        let tracks: Vec<_> = (0..6).map(|i| item(&format!("{i:011}"))).collect();
+        let mut p = Playlist::default();
+        p.repeat = Repeat::All;
+        assert!(p.play_context(tracks.clone(), 3, false));
+        for i in [4, 5, 0, 1, 2, 3] {
+            assert!(p.advance(true));
+            assert_eq!(p.current.as_ref().unwrap().entry, tracks[i].entry);
+        }
     }
 
     #[test]
